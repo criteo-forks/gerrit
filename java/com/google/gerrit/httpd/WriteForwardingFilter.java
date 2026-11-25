@@ -244,7 +244,6 @@ public class WriteForwardingFilter implements Filter {
   /** What both ends of a hand-over ask about a request. */
   static Decision eligibility(WriteForwarding forwarding, HttpServletRequest req, String path) {
     return WriteEligibility.http(
-        forwarding.placement(),
         req.getMethod(),
         path,
         req.getQueryString(),
@@ -445,7 +444,9 @@ public class WriteForwardingFilter implements Filter {
   /** Answers for a peer that refused a request whose body this node can no longer replay. */
   private static void unavailable(HttpServletResponse rsp, Peer peer) throws IOException {
     byte[] body =
-        ("Server " + peer.name() + " did not take this request. Nothing was written. Please retry.\n")
+        ("Server "
+                + peer.name()
+                + " did not take this request. Nothing was written. Please retry.\n")
             .getBytes(UTF_8);
     rsp.setStatus(SC_SERVICE_UNAVAILABLE);
     rsp.setHeader("Retry-After", "1");

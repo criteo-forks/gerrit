@@ -24,27 +24,14 @@ import java.util.Locale;
 /**
  * Decides whether a write can be forwarded and supplies its routing key.
  *
- * <p>Entry and destination both check, so a request runs for a peer only when both agree.
- * Unlisted requests stay at entry.
+ * <p>Entry and destination both check, so a request runs for a peer only when both agree. Unlisted
+ * requests stay at entry.
  */
 public final class WriteEligibility {
-  /** How the executor of a write is chosen. */
-  public enum Placement {
-    /** One executor per project; a write needs an address that names its project. */
-    PROJECT,
-    /** One executor for all eligible writes. Used when placement is unset or blank. */
-    CLUSTER;
-
-    static Placement parse(@Nullable String value) {
-      if (value == null || value.isBlank()) {
-        return CLUSTER;
-      }
-      try {
-        return valueOf(value.trim().toUpperCase(Locale.ROOT));
-      } catch (IllegalArgumentException unknown) {
-        throw new IllegalArgumentException(
-            "walgerrit.placement must be project or cluster, not " + value, unknown);
-      }
+  static void validatePlacement(String value) {
+    if (value != null && !value.isBlank() && !value.trim().equalsIgnoreCase("cluster")) {
+      throw new IllegalArgumentException(
+          "WalGerrit uses cluster placement. Remove walgerrit.placement or set it to cluster.");
     }
   }
 
@@ -100,7 +87,6 @@ public final class WriteEligibility {
    * @param transferEncoded whether the request declares a transfer encoding
    */
   public static Decision http(
-      Placement placement,
       String method,
       String path,
       @Nullable String query,
@@ -129,7 +115,10 @@ public final class WriteEligibility {
       if (advertisement && (contentLength > 0 || transferEncoded)) {
         return Decision.local("body");
       }
-      return keyed(placement, project(method, path, query));
+      String rest = path.startsWith("/a/") ? path.substring(2) : path;
+      return gitProject(rest, advertisement ? "/info/refs" : "/" + RECEIVE_PACK) == null
+          ? Decision.local("no_project")
+          : new Decision(CLUSTER_KEY, null);
     }
 
     boolean authenticated = segments.size() > 1 && segments.get(0).equals("a");
@@ -151,7 +140,7 @@ public final class WriteEligibility {
     if (view.equals("index") || view.equals("index.changes") || view.equals("gc")) {
       return Decision.local("node_local");
     }
-    if (placement == Placement.CLUSTER && namesPlugin(rest)) {
+    if (namesPlugin(rest)) {
       return Decision.local("plugin");
     }
     if (query != null) {
@@ -169,69 +158,13 @@ public final class WriteEligibility {
     if (type != null && FORM_TYPES.contains(type)) {
       return Decision.local("form");
     }
-    return placement == Placement.CLUSTER
-        ? new Decision(CLUSTER_KEY, null)
-        : keyed(placement, project(method, path, query));
-  }
-
-  /** A native receive-pack that an SSH client asked for. */
-  public static Decision sshReceivePack(Placement placement, String project) {
-    return keyed(placement, project);
+    return new Decision(CLUSTER_KEY, null);
   }
 
   /** Whether the request reads or writes through {@code git-receive-pack}. */
   public static boolean gitWrite(String method, String path) {
     return isAdvertisement(method, path)
         || ("POST".equals(method) && path.endsWith("/" + RECEIVE_PACK));
-  }
-
-  /**
-   * The project that the request writes to, when its address names one.
-   *
-   * @param path the undecoded request path after the context path
-   */
-  @Nullable
-  public static String project(String method, String path, @Nullable String query) {
-    String rest = path.startsWith("/a/") ? path.substring(2) : path;
-    if (isAdvertisement(method, path) && hasParameter(query, receiveService())) {
-      return gitProject(rest, "/info/refs");
-    }
-    if ("POST".equals(method) && rest.endsWith("/" + RECEIVE_PACK)) {
-      return gitProject(rest, "/" + RECEIVE_PACK);
-    }
-    if ("GET".equals(method) || "HEAD".equals(method)) {
-      return null;
-    }
-    boolean change = rest.startsWith("/changes/");
-    if (!change && !rest.startsWith("/projects/")) {
-      return null;
-    }
-    int start = rest.indexOf('/', 1) + 1;
-    int end = rest.indexOf('/', start);
-    String id = decode(rest.substring(start, end < 0 ? rest.length() : end));
-    if (id == null || id.isEmpty()) {
-      return null;
-    }
-    if (!change) {
-      return id;
-    }
-    // PROJECT~NUMBER or PROJECT~BRANCH~CHANGE-ID; other change identifiers name no project.
-    int last = id.lastIndexOf('~');
-    if (last <= 0) {
-      return null;
-    }
-    if (last + 1 < id.length() && id.substring(last + 1).chars().allMatch(Character::isDigit)) {
-      return id.substring(0, last);
-    }
-    int first = id.lastIndexOf('~', last - 1);
-    return first <= 0 ? null : id.substring(0, first);
-  }
-
-  private static Decision keyed(Placement placement, @Nullable String project) {
-    if (project == null) {
-      return Decision.local("no_project");
-    }
-    return new Decision(placement == Placement.CLUSTER ? CLUSTER_KEY : project, null);
   }
 
   /** The decoded segments of a plain path, without a trailing empty one; null for any other. */

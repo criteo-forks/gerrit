@@ -8,18 +8,12 @@ connectivity. Placement has no lease or election.
 
 ## Placement
 
-`walgerrit.placement` sets what nodes are ranked by; unset or blank selects `cluster`.
+All nodes rank the same cluster key. Pushes and eligible REST writes share one preferred
+executor across repositories, including writes identified only by change number or account.
+Existing explicit `placement = cluster` settings are accepted. Remove `placement = project`
+on every node before upgrading from a deployment that used it. The old value prevents startup.
 
-| Value | Executor | Eligible writes |
-| --- | --- | --- |
-| `cluster` (default) | One for every write. | Pushes, and REST writes to core views under `/changes/`, `/projects/`, `/accounts/` and `/groups/`, however they identify their target. |
-| `project` | One per project. | Pushes, and REST writes whose address names the project: `/projects/NAME` and `/changes/PROJECT~…`. |
-
-Set the same value on every node. A destination applies its own placement to what it is handed
-and refuses what that placement keeps local; the entry node then executes the request itself.
-Nodes with different values therefore stay correct and forward less.
-
-With `cluster`, the node that currently ranks first also runs compaction, and the gauge
+The node that currently ranks first also runs compaction, and the gauge
 `write_forwarding/cluster_executor` is true on it. The log line for a peer-set change names
 the executor.
 
@@ -75,7 +69,7 @@ peer headers and `/peerz`.
 | --- | --- |
 | SSH `git-receive-pack PROJECT` | A single private HTTPS POST carries the bidirectional Git stream. The destination runs JGit receive-pack, advertises its refs and capabilities, then processes the client's commands and pack. The response carries stdout, stderr and a final exit status. Git push options, side-band and report-status use their native encoding. |
 | Smart HTTP push | The receive-pack advertisement and POST remain normal Git HTTP requests. Each request is authenticated at entry. |
-| REST POST, PUT and DELETE | Requests of the placement's eligible classes go to the preferred node, with their query string and with any body other than a form. A request without a body carries an explicit zero length. The peer establishes a request-scoped identity. |
+| REST POST, PUT and DELETE | Requests of eligible classes go to the preferred node, with their query string and with any body other than a form. A request without a body carries an explicit zero length. The peer establishes a request-scoped identity. |
 
 The relay forwards conditional, Git, content, language, deadline, trace and request-ID headers,
 `Origin` and `X-Gerrit-UpdatedRef-Enabled`. Other headers, including credentials, cookies, CSRF
@@ -85,7 +79,7 @@ headers are dropped. SSH uses the client connection's address; HTTP uses the ori
 address, which on a proxy listener is usually the ingress. The peer preserves the address for
 the request and Gerrit's remote-peer provider; no authenticated client source port is available.
 
-These execute where they arrive, under either placement. The reason is the label of
+These execute where they arrive, on every node. The reason is the label of
 `write_forwarding/ineligible`.
 
 | Request | Reason |
@@ -100,16 +94,15 @@ These execute where they arrive, under either placement. The reason is the label
 | A form body | `form` |
 | A path that is not a plain sequence of segments | `path` |
 | A push with an unexpected content type, query or advertisement body | `content_type`, `query`, `body` |
-| With `project` placement, a write whose address names no project | `no_project` |
+| A Git push or advertisement with an empty repository name | `no_project` |
 | A request with `X-Gerrit-RunAs`, or from an impersonated user | `run_as`, `impersonated` |
 | An anonymous request | `anonymous` |
 | A cookie-authenticated REST write without the session's CSRF token | `csrf` |
 | A request whose client address is unknown or whose path would be read as a host | `unforwardable` |
 | An SSH push with command-line reviewer or CC options | `options` |
-| With `cluster` placement, a view or collection addressed with a plugin's name, as `PLUGIN~NAME` | `plugin` |
+| A view or collection addressed with a plugin's name, as `PLUGIN~NAME` | `plugin` |
 
-With `project` placement, plugin views under projects or project-qualified changes are forwarded
-like core views. With `cluster`, qualified plugin views and collections and the resources below
+Qualified plugin views and collections and the resources below
 those collections stay at entry because they may depend on the entry node's session, headers or
 state. No plugins are exempt. Unqualified plugin views cannot be distinguished from core views
 and are forwarded. Node-local plugin views need a route under `/config/` or `/plugins/`.
@@ -128,8 +121,8 @@ always true.
 @Inject @Named("writeExecutor") Predicate<String> executes;
 ```
 
-WalGerrit's compaction uses it under `cluster` placement: only the executor compacts after a
-publication and in its sweeps. Under `project` placement every node compacts. Gerrit's own
+WalGerrit's compaction uses it so only the executor compacts after a
+publication and in its sweeps. Gerrit's own
 scheduled jobs and third-party plugins are not gated.
 
 Every node delivers local and replayed events to its listeners, so event-driven plugins can
@@ -144,7 +137,6 @@ Otherwise, run it on one node or expect writes from every node.
 | `walgerrit.forwardWrites` | `true` in the daemon | `false` disables handoff, probing and the private connector. |
 | `walgerrit.forwardingSecret` | unset | Base64 encoding of 32 cryptographically random bytes in `secure.config`. An absent or malformed key leaves writes local. |
 | `walgerrit.forwardingPort` | `9443` | Private TCP port. Configure the same port and HTTP context path on all nodes. |
-| `walgerrit.placement` | `cluster` | `cluster` or `project`, case-insensitive. Blank uses the default; invalid values stop startup. See [Placement](#placement). |
 | `walgerrit.forwardingJoinProbes` | `1` | Consecutive hellos, one second apart, a peer must answer before this node hands it writes; see [Peer membership](#peer-membership). 1 to 3600. |
 | `walgerrit.drainOnStop` | `0` | How long a stopping daemon hands its writes to peers before its HTTP listener closes. Zero stops at once. |
 | `walgerrit.storeProbeInterval` | `2 sec` | Delay between store health reads. |
@@ -162,7 +154,6 @@ For example, on every pod:
 
 ```
 [walgerrit]
-  placement = cluster
   forwardingJoinProbes = 5
   drainOnStop = 5 sec
 ```
@@ -201,7 +192,7 @@ pod can lose its final reply.
 | `write_forwarding/requests` | `transport`: `http`, `ssh`; `outcome` | Writes by what the entry node did with them. |
 | `write_forwarding/ineligible` | `transport`, `reason` | Writes kept at entry, by the reason in [Request handling](#request-handling). |
 | `write_forwarding/peers` | | Peers this node may hand writes to. |
-| `write_forwarding/cluster_executor` | | Whether this node is the executor under `cluster` placement. |
+| `write_forwarding/cluster_executor` | | Whether this node is the executor. |
 | `walgerrit/publications` | `repository`: `all_users`, `all_projects`, `catalog`, `other`; `kind`; `executor`: `preferred`, `other` | Manifest publications by this node, and whether it was the preferred executor of the repository when it published. |
 | `walgerrit/ref_transaction_conflicts` | `repository`, `executor` | Ref transaction attempts that lost a conditional write to another publisher. |
 | `walgerrit/store/reachable` | | Whether the store health read is succeeding and publication writes are not failing. |

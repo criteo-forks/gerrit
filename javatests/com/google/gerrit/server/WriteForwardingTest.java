@@ -32,7 +32,6 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.stream.IntStream;
 import org.eclipse.jgit.lib.Config;
 import org.junit.After;
 import org.junit.Before;
@@ -188,10 +187,7 @@ public class WriteForwardingTest {
       WriteForwarding node = node(name, addresses, Optional::empty, cluster);
       node.probe();
       nodes.add(node);
-      for (String project : PROJECTS) {
-        String key = WriteEligibility.sshReceivePack(node.placement(), project).key();
-        executors.add(node.preferredPeer(key).map(Peer::name).orElse(name));
-      }
+      executors.add(node.preferredPeer(WriteEligibility.CLUSTER_KEY).map(Peer::name).orElse(name));
     }
     assertThat(executors).hasSize(1);
     String executor = executors.iterator().next();
@@ -203,20 +199,10 @@ public class WriteForwardingTest {
   }
 
   @Test
-  public void withAProjectPlacementANodeExecutesTheProjectsItRanksFirst() {
-    WriteForwarding node = probed("gerrit-0");
-    for (String project : PROJECTS) {
-      assertThat(node.executes(project))
-          .isEqualTo(node.preferredPeer(project, any -> true).isEmpty());
-    }
-    assertThat(node(NAMES.get(0), List.of()).executes("a")).isTrue();
-  }
-
-  @Test
   public void aNodeCutOffFromItsStoreHandsItsWritesToThePeersItReaches() {
     AtomicReference<Optional<String>> health = new AtomicReference<>(Optional.empty());
     for (String name : NAMES) {
-      WriteForwarding node = node(name, addresses, health::get, FakePeer.projectConfig());
+      WriteForwarding node = node(name, addresses, health::get, FakePeer.config());
       node.probe();
       for (String project : PROJECTS) {
         health.set(Optional.empty());
@@ -236,11 +222,12 @@ public class WriteForwardingTest {
 
   @Test
   public void aStoppingNodeHandsItsWritesToItsPeersForItsDrainTime() {
-    Config config = FakePeer.projectConfig();
+    Config config = FakePeer.config();
     config.setString("walgerrit", null, "drainOnStop", "200 ms");
-    WriteForwarding node = node("gerrit-0", addresses, Optional::empty, config);
+    WriteForwarding node = node("gerrit-2", addresses, Optional::empty, config);
     node.probe();
-    String own = ownProject(node);
+    String own = "team/repo";
+    assertThat(node.executes(own)).isTrue();
     assertThat(node.unavailable()).isEmpty();
 
     long started = System.nanoTime();
@@ -254,9 +241,10 @@ public class WriteForwardingTest {
 
   @Test
   public void withoutADrainTimeAStoppingNodeKeepsItsWrites() {
-    WriteForwarding node = node("gerrit-0", addresses);
+    WriteForwarding node = node("gerrit-2", addresses);
     node.probe();
-    String own = ownProject(node);
+    String own = "team/repo";
+    assertThat(node.executes(own)).isTrue();
 
     node.drain();
 
@@ -266,12 +254,12 @@ public class WriteForwardingTest {
 
   @Test
   public void aReturningNodeLeavesItsWritesToItsPeersUntilTheyHaveCountedItsHellos() {
-    Config config = FakePeer.projectConfig();
+    Config config = FakePeer.config();
     config.setInt("walgerrit", null, "forwardingJoinProbes", 3);
     AtomicLong clock = new AtomicLong(1);
     WriteForwarding node =
         new WriteForwarding(
-            () -> "gerrit-0",
+            () -> "gerrit-2",
             () -> addresses,
             Optional::empty,
             config,
@@ -281,7 +269,7 @@ public class WriteForwardingTest {
 
     node.probe();
 
-    assertThat(names(node.peers())).containsExactly("gerrit-1", "gerrit-2", "gerrit-3");
+    assertThat(names(node.peers())).containsExactly("gerrit-1", "gerrit-0", "gerrit-3");
     for (int i = 0; i < 100; i++) {
       assertThat(node.executes("project-" + i)).isFalse();
     }
@@ -296,8 +284,8 @@ public class WriteForwardingTest {
     clock.addAndGet(TimeUnit.MILLISECONDS.toNanos(500));
     node.probe();
 
-    assertThat(names(node.peers())).containsExactly("gerrit-1", "gerrit-2", "gerrit-3");
-    assertThat(ownProject(node)).isNotEmpty();
+    assertThat(names(node.peers())).containsExactly("gerrit-1", "gerrit-0", "gerrit-3");
+    assertThat(node.executes("team/repo")).isTrue();
   }
 
   /** A node whose peers have counted its hellos. */
@@ -314,14 +302,6 @@ public class WriteForwardingTest {
     node.helloAnswered();
     clock.addAndGet(TimeUnit.HOURS.toNanos(1));
     return node;
-  }
-
-  private static String ownProject(WriteForwarding node) {
-    return IntStream.range(0, 1000)
-        .mapToObj(i -> "project-" + i)
-        .filter(node::executes)
-        .findFirst()
-        .orElseThrow();
   }
 
   @Test
@@ -392,13 +372,18 @@ public class WriteForwardingTest {
   }
 
   private static WriteForwarding node(String name, List<String> addresses) {
-    return node(name, addresses, Optional::empty, FakePeer.projectConfig());
+    return node(name, addresses, Optional::empty, FakePeer.config());
   }
 
   private static WriteForwarding node(
       String name, List<String> addresses, Supplier<Optional<String>> health, Config config) {
     return new WriteForwarding(
-        () -> name, () -> addresses, health, config, GerritRuntime.DAEMON, new DisabledMetricMaker());
+        () -> name,
+        () -> addresses,
+        health,
+        config,
+        GerritRuntime.DAEMON,
+        new DisabledMetricMaker());
   }
 
   private static String executor(

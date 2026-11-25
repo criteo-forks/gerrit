@@ -163,7 +163,7 @@ unsigned forged hints can trigger extra reads and queued work. See
 ## Write placement
 
 Every pod remains writable. The entry pod authenticates the client and can hand a write to the
-preferred pod over mutual TLS: one pod per project, or one pod for every write. SSH
+cluster’s preferred pod over mutual TLS. SSH
 receive-pack, smart HTTP pushes and eligible REST writes use the same private HTTPS listener.
 
 | Setting | Default | Meaning |
@@ -171,7 +171,6 @@ receive-pack, smart HTTP pushes and eligible REST writes use the same private HT
 | `forwardWrites` | `true` | Enable forwarding when a membership key and a peer source are configured. |
 | `forwardingSecret` | unset | Dedicated cluster key in `secure.config`, Base64 encoding of 32 random bytes. |
 | `forwardingPort` | `9443` | Pod-to-pod HTTPS listener. |
-| `placement` | `cluster` | One preferred pod for all eligible writes; `project` selects one per project. |
 | `forwardingJoinProbes` | `1` | Consecutive hellos a peer must answer before it is handed writes. |
 | `drainOnStop` | `0` | How long a stopping pod hands its writes to peers before it stops serving. |
 | `storeProbeInterval` | `2 sec` | Delay between store health reads. |
@@ -247,9 +246,6 @@ and with the storage and index modules together.
 BAZEL_TEST_FLAGS='--test_env=GERRIT_WALGERRIT_COMPACTION=aggressive' \
   plugins/walgerrit/scripts/acceptance-tests.sh
 ```
-
-`--test_env=GERRIT_WALGERRIT_PLACEMENT=project` selects per-project placement for every
-WalGerrit test server.
 
 `@UseLocalDisk` tests retain their requested filesystem backend. Tests that assert on
 `InMemoryRepositoryManager` instrumentation need separate interpretation: these include

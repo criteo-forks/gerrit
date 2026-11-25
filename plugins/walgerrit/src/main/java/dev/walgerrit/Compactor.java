@@ -43,15 +43,15 @@ import org.slf4j.LoggerFactory;
  * This node's compactor: rewrites a repository's small packs into larger ones and its reftable
  * stack in contiguous runs, publishing each result as one add-and-supersede manifest transaction.
  *
- * <p>With default cluster placement, only the preferred executor queues compaction; with project
- * placement, any node can. After each publication, the node checks the manifest against the policy
- * and queues due work, running one compaction at a time on a
- * single background thread. The compactor takes the repository's lease so other nodes skip the
- * same work, re-reads the manifest, and repeats passes until the policy is satisfied. JGit's
- * {@code DfsPackCompactor} is the repacking engine; WalGerrit supplies the inputs it selected and
+ * <p>Only the preferred executor queues compaction. After each publication, the node checks the
+ * manifest against the policy and queues due work, running one compaction at a time on a single
+ * background thread. The compactor takes the repository's lease so other nodes skip the same work,
+ * re-reads the manifest, and repeats passes until the policy is satisfied. JGit's {@code
+ * DfsPackCompactor} is the repacking engine; WalGerrit supplies the inputs it selected and
  * publishes the outputs through the manifest CAS, which refuses the result if any input was
  * superseded meanwhile. A compaction that loses that race re-plans on the fresh manifest; its
- * unreferenced output, like every other leftover, is the reclaimer's, which runs on this thread too.
+ * unreferenced output, like every other leftover, is the reclaimer's, which runs on this thread
+ * too.
  */
 final class Compactor {
   private static final Logger logger = LoggerFactory.getLogger(Compactor.class);
@@ -121,8 +121,8 @@ final class Compactor {
     long interval = Math.max(1, configuration.reclaimInterval().toMillis());
     executor.scheduleWithFixedDelay(this::sweep, 0, interval, TimeUnit.MILLISECONDS);
     logger.info(
-        "WalGerrit compaction is on: packs roll up at {} undersized packs (factor {}), the reftable "
-            + "stack at {} tables; every {} a sweep queues overdue repositories and {}",
+        "WalGerrit compaction is on: packs roll up at {} undersized packs (factor {}), the reftable"
+            + " stack at {} tables; every {} a sweep queues overdue repositories and {}",
         policy.minPacks(),
         policy.geometricFactor(),
         policy.minReftables(),
@@ -163,7 +163,7 @@ final class Compactor {
         || manifest.getDeleted()
         || policy.plan(manifest).isEmpty()
         // With one executor for every write, a compaction elsewhere is a second ref writer.
-        || (configuration.clusterPlacement() && !repositories.executes(id))
+        || !repositories.executes(id)
         || !queued.add(id)) {
       return;
     }
@@ -192,7 +192,10 @@ final class Compactor {
     try {
       compact(id);
     } catch (IOException | RuntimeException exception) {
-      logger.warn("WalGerrit compaction of {} failed; it is retried after the next write", id.value(), exception);
+      logger.warn(
+          "WalGerrit compaction of {} failed; it is retried after the next write",
+          id.value(),
+          exception);
     } finally {
       queued.remove(id);
     }
@@ -348,8 +351,8 @@ final class Compactor {
               ? reclaimer.reclaimAll(this::consider, sweeps)
               : reclaimer.observeAll(this::consider);
       logger.info(
-          "WalGerrit sweep over {} repositories deleted {} store file(s){}, evicted {} cached file(s) "
-              + "and trimmed {} bytes for the cache limit",
+          "WalGerrit sweep over {} repositories deleted {} store file(s){}, evicted {} cached"
+              + " file(s) and trimmed {} bytes for the cache limit",
           report.repositories(),
           report.deleted(),
           sweeps ? "" : " (another node holds the sweep lease and deletes from the store)",

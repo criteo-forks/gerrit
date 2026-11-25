@@ -40,12 +40,12 @@ import org.eclipse.jgit.lib.Repository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** What a node publishes is counted against Gerrit's choice of executor, and compaction obeys it. */
+/**
+ * What a node publishes is counted against Gerrit's choice of executor, and compaction obeys it.
+ */
 class WriteRoleTest {
   private static final Project.NameKey ALL_USERS = Project.nameKey("All-Users");
   private static final Project.NameKey PROJECT = Project.nameKey("platform/placed");
-  private static final Consumer<Config> PROJECT_PLACEMENT =
-      config -> config.setString("walgerrit", null, "placement", "project");
 
   @TempDir Path root;
 
@@ -92,9 +92,9 @@ class WriteRoleTest {
     FileObjectStore store = new FileObjectStore(root.resolve("store"));
     Counters writerCounts = new Counters();
     Counters readerCounts = new Counters();
-    WalGitRepositoryManager writer = node("writer", store, PROJECT_PLACEMENT);
+    WalGitRepositoryManager writer = node("writer", store, ignored -> {});
     new WriteRole(writer, project -> true, writerCounts);
-    WalGitRepositoryManager reader = node("reader", store, PROJECT_PLACEMENT);
+    WalGitRepositoryManager reader = node("reader", store, ignored -> {});
     // Gerrit prefers the other node for every project but one.
     new WriteRole(reader, project -> project.equals("reader/own"), readerCounts);
 
@@ -188,24 +188,6 @@ class WriteRoleTest {
     }
   }
 
-  @Test
-  void withAnExecutorPerProjectEveryNodeCompactsWhatItWrites() throws Exception {
-    FileObjectStore store = new FileObjectStore(root.resolve("store"));
-    WalGitRepositoryManager node = node("node", store, PROJECT_PLACEMENT);
-    new WriteRole(node, project -> false, new DisabledMetricMaker());
-    node.compactor().start();
-    try {
-      try (Repository repository = node.createRepository(PROJECT)) {
-        for (int i = 0; i < 4; i++) {
-          publish(repository, head("b" + i), "commit " + i);
-        }
-      }
-      awaitCompacted(node);
-    } finally {
-      node.compactor().stop();
-    }
-  }
-
   private static void awaitCompacted(WalGitRepositoryManager node) throws Exception {
     long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
     while (System.nanoTime() < deadline
@@ -251,5 +233,4 @@ class WriteRoleTest {
         result == RefUpdate.Result.NEW || result == RefUpdate.Result.FAST_FORWARD, result.name());
     return commit;
   }
-
 }

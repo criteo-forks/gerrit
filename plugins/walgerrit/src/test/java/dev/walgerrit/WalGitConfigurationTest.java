@@ -55,16 +55,13 @@ class WalGitConfigurationTest {
   @Test
   void placementDefaultsToCluster() {
     Config config = new Config();
-    assertTrue(WalGitConfiguration.from(config, sitePath).clusterPlacement());
-    assertTrue(new WalGitConfiguration(BackendType.LOCAL, sitePath).clusterPlacement());
+    WalGitConfiguration.from(config, sitePath);
     for (String value : List.of(" ", "cluster", " Cluster ")) {
       config.setString("walgerrit", null, "placement", value);
-      assertTrue(WalGitConfiguration.from(config, sitePath).clusterPlacement(), value);
+      WalGitConfiguration.from(config, sitePath);
     }
-    for (String value : List.of("project", " ProJect ")) {
-      config.setString("walgerrit", null, "placement", value);
-      assertFalse(WalGitConfiguration.from(config, sitePath).clusterPlacement(), value);
-    }
+    config.setString("walgerrit", null, "placement", "project");
+    assertThrows(IllegalArgumentException.class, () -> WalGitConfiguration.from(config, sitePath));
     config.setString("walgerrit", null, "placement", "pod");
     assertThrows(IllegalArgumentException.class, () -> WalGitConfiguration.from(config, sitePath));
   }

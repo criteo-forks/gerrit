@@ -16,7 +16,7 @@ still requires tests against the target storage service and configuration.
 | Import | Bare-repository import; optional staging, repack and connectivity checks; ref verification; offline cursor seeding. | [Import](import.md) |
 | Notifications | Best-effort cross-node event forwarding; reindexed documents journaled so every node's index follows. | [Events](events.md) |
 | Peer wake-ups | One UDP hint per publication to every peer; receivers revalidate and replay ahead of the sweep; optional HMAC. | [Gossip](gossip.md) |
-| Write placement | SSH and HTTP pushes and eligible REST writes go to one preferred node by default, or one per project with `project`. Writes run locally if the peer is unreachable. | [Write forwarding](forwarding.md) |
+| Write placement | SSH and HTTP pushes and eligible REST writes go to one preferred node. Writes run locally if the peer is unreachable. | [Write forwarding](forwarding.md) |
 | Sessions | Optional signed cookies and a shared signing key. | [Web sessions](web-sessions.md) |
 | Packaging | Matched WAR/JAR bundles, checksums, smoke testing and tagged prereleases. | [Deployment bundle](artifact-bundle.md) |
 
@@ -35,8 +35,7 @@ sources and runnable checks. Use results from the exact revision and environment
 - Explicit bounds or distributed protection for writers and readers that outlive reclamation's
   grace period.
 - An atomic ref-rename implementation before exposing that JGit API as a general guarantee.
-- Forwarding writes that name a change by number or Change-Id alone under `project` placement,
-  forwarding SSH commands other than pushes, and a drain that moves a node's projects before it stops.
+- Forwarding additional SSH write commands.
 
 ## Optional extensions
 

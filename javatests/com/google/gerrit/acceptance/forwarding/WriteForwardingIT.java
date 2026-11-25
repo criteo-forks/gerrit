@@ -36,7 +36,6 @@ import com.google.gerrit.extensions.client.ChangeStatus;
 import com.google.gerrit.extensions.common.ChangeInfo;
 import com.google.gerrit.extensions.restapi.Url;
 import com.google.gerrit.server.WriteForwarding;
-import com.google.gerrit.server.WriteRouter;
 import com.google.gerrit.server.util.SocketUtil;
 import com.google.gerrit.testing.ConfigSuite;
 import com.google.gerrit.util.http.testutil.FakePeer;
@@ -90,7 +89,7 @@ public class WriteForwardingIT extends AbstractDaemonTest {
 
   @ConfigSuite.Default
   public static Config peerConfig() throws IOException {
-    Config cfg = FakePeer.projectConfig();
+    Config cfg = FakePeer.config();
     cfg.setInt("httpd", null, "maxThreads", 12);
     try (ServerSocket free = new ServerSocket(0)) {
       cfg.setInt("walgerrit", null, "forwardingPort", free.getLocalPort());
@@ -131,8 +130,8 @@ public class WriteForwardingIT extends AbstractDaemonTest {
   @Before
   public void setUp() throws Exception {
     assume().that(backendDescribesTheCluster()).isFalse();
-    peerProject = newProject(true);
-    ownProject = newProject(false);
+    peerProject = projectOperations.newProject().create();
+    ownProject = projectOperations.newProject().create();
     peer = new FakePeer(PEER).relayTo(new InetSocketAddress("127.0.0.1", forwarding.port()), SELF);
     // A test daemon has one thread for interactive users and two for batch users; a push that
     // goes out and comes back needs two.
@@ -185,8 +184,7 @@ public class WriteForwardingIT extends AbstractDaemonTest {
   }
 
   @Test
-  public void sshPushToAProjectThisDaemonRanksFirstRunsHere() throws Exception {
-    join();
+  public void sshPushWithoutAPeerRunsHere() throws Exception {
 
     pushOverSshAsUser(ownProject).assertOkStatus();
 
@@ -371,7 +369,9 @@ public class WriteForwardingIT extends AbstractDaemonTest {
   @Test
   public void writesWithoutABodyAreHandedToThePeer() throws Exception {
     PushOneCommit.Result pushed =
-        pushFactory.create(user.newIdent(), cloneProject(peerProject)).to("refs/for/master%topic=t");
+        pushFactory
+            .create(user.newIdent(), cloneProject(peerProject))
+            .to("refs/for/master%topic=t");
     pushed.assertOkStatus();
     String id =
         Url.encode(peerProject.get()) + "~" + gApi.changes().id(pushed.getChangeId()).get()._number;
@@ -391,7 +391,7 @@ public class WriteForwardingIT extends AbstractDaemonTest {
   }
 
   @Test
-  public void writesThatNameNoProjectRunHereAndAreCountedByReason() throws Exception {
+  public void writesThatNameNoProjectUseTheSameExecutor() throws Exception {
     PushOneCommit.Result pushed =
         pushFactory.create(user.newIdent(), cloneProject(peerProject)).to("refs/for/master");
     pushed.assertOkStatus();
@@ -403,9 +403,8 @@ public class WriteForwardingIT extends AbstractDaemonTest {
         .assertOK();
     userRestSession.put("/accounts/self/starred.changes/" + number).assertNoContent();
 
-    assertThat(peer.requests()).isEmpty();
-    assertThat(metrics.getCount(COUNTER, "http", "ineligible")).isEqualTo(2);
-    assertThat(metrics.getCount("write_forwarding/ineligible", "http", "no_project")).isEqualTo(2);
+    assertThat(peer.requests()).hasSize(2);
+    assertThat(metrics.getCount(COUNTER, "http", "forwarded")).isEqualTo(2);
   }
 
   @Test
@@ -432,8 +431,7 @@ public class WriteForwardingIT extends AbstractDaemonTest {
   }
 
   @Test
-  public void httpPushToAProjectThisDaemonRanksFirstRunsHere() throws Exception {
-    join();
+  public void httpPushWithoutAPeerRunsHere() throws Exception {
     TestRepository<InMemoryRepository> repo =
         GitUtil.cloneProject(ownProject, user.getHttpUrl(server) + "/" + ownProject.get());
 
@@ -496,14 +494,5 @@ public class WriteForwardingIT extends AbstractDaemonTest {
 
   private int sshPort() {
     return SocketUtil.resolve(cfg.getString("sshd", null, "listenAddress"), 0).getPort();
-  }
-
-  private Project.NameKey newProject(boolean peerRanksFirst) {
-    for (int i = 0; ; i++) {
-      String candidate = name("forwarded-" + i);
-      if (WriteRouter.outranks(candidate, PEER, SELF) == peerRanksFirst) {
-        return projectOperations.newProject().name(candidate).create();
-      }
-    }
   }
 }

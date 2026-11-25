@@ -27,7 +27,6 @@ import com.google.gerrit.metrics.Counter2;
 import com.google.gerrit.metrics.Description;
 import com.google.gerrit.metrics.Field;
 import com.google.gerrit.metrics.MetricMaker;
-import com.google.gerrit.server.WriteEligibility.Placement;
 import com.google.gerrit.server.config.GerritRuntime;
 import com.google.gerrit.server.config.GerritServerConfig;
 import com.google.gerrit.server.logging.PluginMetadata;
@@ -66,13 +65,13 @@ import org.eclipse.jgit.lib.Config;
  * <p>Nodes that share their repositories all accept writes, and one node executing a repository's
  * writes avoids the waits that interleaved writers cause each other. A node that receives a write
  * therefore hands it to the node {@link WriteRouter} prefers, when it has a working link to that
- * node, and executes it itself otherwise. {@link Placement} says whether the nodes are ranked for
- * each project or once for every write. A node always executes what a peer handed it, so a write
- * crosses at most one link however the nodes' views of each other differ.
+ * node, and executes it itself otherwise. The cluster key ranks nodes once for every write. A node
+ * always executes what a peer handed it, so a write crosses at most one link however the nodes'
+ * views of each other differ.
  *
- * <p>The plugin supplies a stable node name, peer addresses and store health. A peer can join
- * when its hello has a matching protocol version, its serving gate is open, it can reach its
- * store and it is not stopping.
+ * <p>The plugin supplies a stable node name, peer addresses and store health. A peer can join when
+ * its hello has a matching protocol version, its serving gate is open, it can reach its store and
+ * it is not stopping.
  *
  * <p>Background work that writes asks {@link #executes}. Code built against the plugin API reads
  * the same answer from {@link #EXECUTOR_KEY}:
@@ -123,8 +122,8 @@ public class WriteForwarding implements LifecycleListener {
   public static final String REFUSED_HEADER = "X-Gerrit-Peer-Refused";
 
   /**
-   * The refusals after which the entry node executes the request itself: the destination judged
-   * the request or itself. Any other refusal is about the caller, or unknown, and stands.
+   * The refusals after which the entry node executes the request itself: the destination judged the
+   * request or itself. Any other refusal is about the caller, or unknown, and stands.
    */
   private static final ImmutableSet<String> EXECUTED_AT_ENTRY =
       ImmutableSet.of("destination", "ineligible", "unavailable");
@@ -190,7 +189,6 @@ public class WriteForwarding implements LifecycleListener {
   private final Supplier<String> node;
   private final Supplier<Collection<String>> addresses;
   private final Supplier<Optional<String>> health;
-  private final Placement placement;
   private final int joinProbes;
   private final long drainMillis;
   private final String contextPath;
@@ -238,10 +236,9 @@ public class WriteForwarding implements LifecycleListener {
     this.addresses = addresses;
     this.health = health;
     this.tls = configuredTls(config);
-    placement = Placement.parse(config.getString("walgerrit", null, "placement"));
+    WriteEligibility.validatePlacement(config.getString("walgerrit", null, "placement"));
     joinProbes = config.getIntInRange("walgerrit", null, "forwardingJoinProbes", 1, 3600, 1);
-    drainMillis =
-        config.getTimeUnit("walgerrit", null, "drainOnStop", 0, TimeUnit.MILLISECONDS);
+    drainMillis = config.getTimeUnit("walgerrit", null, "drainOnStop", 0, TimeUnit.MILLISECONDS);
     port = config.getIntInRange("walgerrit", null, "forwardingPort", 1, 65535, 9443);
     String[] urls = config.getStringList("httpd", null, "listenUrl");
     String path = urls.length == 0 ? "" : URI.create(urls[0]).getRawPath();
@@ -265,7 +262,8 @@ public class WriteForwarding implements LifecycleListener {
     this.ineligible =
         metrics.newCounter(
             "write_forwarding/ineligible",
-            new Description("Writes executed where they arrived because they may not be handed over")
+            new Description(
+                    "Writes executed where they arrived because they may not be handed over")
                 .setRate(),
             field("transport", "ssh or http"),
             field("reason", "why the write may not be handed over"));
@@ -278,10 +276,10 @@ public class WriteForwarding implements LifecycleListener {
         "write_forwarding/cluster_executor",
         Boolean.class,
         new Description(
-                "Whether this node is the preferred executor of every write; false unless"
-                    + " walgerrit.placement is cluster")
+                "Whether this node is the preferred executor of every write; false when forwarding"
+                    + " is disabled")
             .setGauge(),
-        () -> placement == Placement.CLUSTER && active() && executes(""));
+        () -> active() && executes(""));
   }
 
   @Nullable
@@ -344,10 +342,6 @@ public class WriteForwarding implements LifecycleListener {
     return tls != null && !name().isEmpty();
   }
 
-  public Placement placement() {
-    return placement;
-  }
-
   /**
    * Stops answering hellos and hands new writes to peers; returns after {@code
    * walgerrit.drainOnStop}.
@@ -368,8 +362,8 @@ public class WriteForwarding implements LifecycleListener {
   }
 
   /**
-   * Why this node must not be chosen to execute writes, or empty when it may be: it is stopping,
-   * or it cannot reach its store.
+   * Why this node must not be chosen to execute writes, or empty when it may be: it is stopping, or
+   * it cannot reach its store.
    */
   public Optional<String> unavailable() {
     if (draining) {
@@ -405,8 +399,7 @@ public class WriteForwarding implements LifecycleListener {
    * ranks above it. Background work that writes runs where this is true.
    */
   public boolean executes(String project) {
-    return preferredPeer(placement == Placement.CLUSTER ? WriteEligibility.CLUSTER_KEY : project)
-        .isEmpty();
+    return preferredPeer(WriteEligibility.CLUSTER_KEY).isEmpty();
   }
 
   /** The peer that should execute a write ranked by {@code key}, or empty when this node should. */
@@ -444,8 +437,8 @@ public class WriteForwarding implements LifecycleListener {
   }
 
   /**
-   * The peer that should execute a write ranked by {@code key}, or empty when this node should.
-   * The key is a {@link WriteEligibility.Decision}'s. A node that is {@linkplain #unavailable() no
+   * The peer that should execute a write ranked by {@code key}, or empty when this node should. The
+   * key is a {@link WriteEligibility.Decision}'s. A node that is {@linkplain #unavailable() no
    * candidate} itself chooses the best peer it can reach.
    *
    * <p>The caller must not ask for a write that a peer handed to this node: that one is executed
@@ -561,14 +554,10 @@ public class WriteForwarding implements LifecycleListener {
     peers = now;
     if (!before.equals(now)) {
       logger.atInfo().log(
-          "Write forwarding: node %s has peers %s%s",
+          "Write forwarding: node %s has peers %s; %s executes every write",
           self,
           now.values(),
-          placement == Placement.CLUSTER
-              ? "; "
-                  + preferredPeer(WriteEligibility.CLUSTER_KEY).map(Peer::name).orElse(self)
-                  + " executes every write"
-              : "");
+          preferredPeer(WriteEligibility.CLUSTER_KEY).map(Peer::name).orElse(self));
     }
   }
 

@@ -80,9 +80,7 @@ public final class PeerRelay {
       OutputStream out,
       OutputStream err)
       throws IOException, Failure {
-    Optional<Peer> target =
-        forwarding.preferredPeer(
-            WriteEligibility.sshReceivePack(forwarding.placement(), project).key());
+    Optional<Peer> target = forwarding.preferredPeer(WriteEligibility.CLUSTER_KEY);
     if (target.isEmpty()) {
       forwarding.count("ssh", "local");
       return false;
