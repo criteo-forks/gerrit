@@ -68,12 +68,14 @@ public final class PeerWriteFilter implements Filter {
   private final AccountCache accounts;
   private final Provider<WebSession> sessions;
   private final Semaphore inbound;
+  private final Semaphore searches;
 
   public static Module module() {
     return new ServletModule() {
       @Override
       protected void configureServlets() {
         filter("/*").through(PeerWriteFilter.class);
+        serve(WriteForwarding.SSH_QUERY_PATH).with(PeerQueryServlet.class);
       }
     };
   }
@@ -88,6 +90,7 @@ public final class PeerWriteFilter implements Filter {
     this.accounts = accounts;
     this.sessions = sessions;
     inbound = new Semaphore(threads.getHttpdMaxThreads() / 3);
+    searches = new Semaphore(threads.getHttpdMaxThreads() / 6);
   }
 
   static boolean isPeer(ServletRequest req) {
@@ -102,7 +105,9 @@ public final class PeerWriteFilter implements Filter {
     String path = req.getRequestURI().substring(req.getContextPath().length());
     boolean hello = path.equals(WriteForwarding.HELLO_PATH);
     if (!isPeer(req)) {
-      if (hello || HEADERS.stream().anyMatch(header -> req.getHeader(header) != null)) {
+      if (hello
+          || path.equals(WriteForwarding.SSH_QUERY_PATH)
+          || HEADERS.stream().anyMatch(header -> req.getHeader(header) != null)) {
         rsp.sendError(HttpServletResponse.SC_NOT_FOUND);
       } else {
         chain.doFilter(req, rsp);
@@ -130,33 +135,50 @@ public final class PeerWriteFilter implements Filter {
     String address = req.getHeader(WriteForwarding.ADDRESS_HEADER);
     String id = req.getHeader(WriteForwarding.ACCOUNT_HEADER);
     boolean nativeReceive = req.getHeader(WriteForwarding.NATIVE_HEADER) != null;
-    String refusal = refusal(req, path, self, address, id, nativeReceive);
+    boolean sshQuery =
+        path.equals(WriteForwarding.SSH_QUERY_PATH)
+            && req.getMethod().equals("POST")
+            && req.getQueryString() == null
+            && WriteForwarding.SSH_QUERY_TYPE.equals(req.getContentType())
+            && req.getContentLengthLong() > 0
+            && req.getContentLengthLong() <= WriteForwarding.MAX_SSH_QUERY_BYTES;
+    boolean search = sshQuery || WriteForwardingFilter.changeSearch(req, path);
+    String refusal = refusal(req, path, self, address, id, nativeReceive, search);
     if (refusal != null) {
       refuse(rsp, refusal);
       return;
     }
-    Account.Id account = Account.id(Integer.parseInt(id));
+    boolean anonymous = "anonymous".equals(id);
+    Semaphore pool = search ? searches : inbound;
 
     boolean first = req.getAttribute(PERMIT) == null;
-    if (first && !inbound.tryAcquire()) {
-      forwarding.count(nativeReceive ? "ssh" : "http", "inbound_busy");
+    if (first && !pool.tryAcquire()) {
+      forwarding.count(
+          search ? (sshQuery ? "ssh_query" : "http_query") : nativeReceive ? "ssh" : "http",
+          "inbound_busy");
       rsp.setHeader("Retry-After", "1");
       rsp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
       return;
     }
-    Permit permit = first ? new Permit() : (Permit) req.getAttribute(PERMIT);
+    Permit permit = first ? new Permit(pool) : (Permit) req.getAttribute(PERMIT);
     req.setAttribute(PERMIT, permit);
     try {
-      if (accounts.get(account).filter(state -> state.account().isActive()).isEmpty()) {
-        refuse(rsp, "account");
-        return;
-      }
       req.setAttribute(CLIENT_ADDRESS, address);
-      WebSession session = sessions.get();
-      session.setUserAccountId(account);
-      session.setAccessPathOk(
-          WriteEligibility.gitWrite(req.getMethod(), path) ? AccessPath.GIT : AccessPath.REST_API,
-          true);
+      if (!anonymous) {
+        Account.Id account = Account.id(Integer.parseInt(id));
+        if (accounts.get(account).filter(state -> state.account().isActive()).isEmpty()) {
+          refuse(rsp, "account");
+          return;
+        }
+        WebSession session = sessions.get();
+        session.setUserAccountId(account);
+        session.setAccessPathOk(
+            WriteEligibility.gitWrite(req.getMethod(), path) ? AccessPath.GIT : AccessPath.REST_API,
+            true);
+      }
+      if (sshQuery) {
+        req.setAttribute(PeerQueryServlet.ADMITTED, true);
+      }
       chain.doFilter(
           new HttpServletRequestWrapper(req) {
             @Override
@@ -200,7 +222,8 @@ public final class PeerWriteFilter implements Filter {
       String self,
       @Nullable String address,
       @Nullable String id,
-      boolean nativeReceive) {
+      boolean nativeReceive,
+      boolean search) {
     if (!self.equals(req.getHeader(WriteForwarding.FORWARDED_HEADER))) {
       return "destination";
     }
@@ -211,15 +234,19 @@ public final class PeerWriteFilter implements Filter {
       // The entry node saw this node before it stopped being a candidate.
       return "unavailable";
     }
-    if (!WriteForwardingFilter.eligibility(forwarding, req, path).eligible()
+    if ((search && !forwarding.canRelaySearch())
+        || (!search && !WriteForwardingFilter.eligibility(req, path).eligible())
         || (nativeReceive
             && !(req.getMethod().equals("POST") && path.endsWith("/git-receive-pack")))) {
       return "ineligible";
     }
-    if (address == null
-        || !InetAddresses.isInetAddress(address)
-        || id == null
-        || !id.matches("[1-9][0-9]{0,9}")) {
+    if (address == null || !InetAddresses.isInetAddress(address)) {
+      return "identity";
+    }
+    if (search && path.startsWith("/changes") && "anonymous".equals(id)) {
+      return null;
+    }
+    if (id == null || !id.matches("[1-9][0-9]{0,9}")) {
       return "identity";
     }
     try {
@@ -231,15 +258,21 @@ public final class PeerWriteFilter implements Filter {
   }
 
   /**
-   * Refuses before execution or body consumption so entry can decide whether to execute. See
-   * {@link WriteForwarding#executedAtEntry}.
+   * Refuses before execution or body consumption so entry can decide whether to execute. See {@link
+   * WriteForwarding#executedAtEntry}.
    */
   private static void refuse(HttpServletResponse rsp, String reason) throws IOException {
     rsp.setHeader(WriteForwarding.REFUSED_HEADER, reason);
     rsp.sendError(HttpServletResponse.SC_FORBIDDEN);
   }
 
-  private final class Permit implements AsyncListener {
+  private static final class Permit implements AsyncListener {
+    private final Semaphore pool;
+
+    Permit(Semaphore pool) {
+      this.pool = pool;
+    }
+
     private final AtomicBoolean released = new AtomicBoolean();
     private volatile boolean async;
 
@@ -251,7 +284,7 @@ public final class PeerWriteFilter implements Filter {
 
     void release() {
       if (released.compareAndSet(false, true)) {
-        inbound.release();
+        pool.release();
       }
     }
 

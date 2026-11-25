@@ -17,6 +17,22 @@ The node that currently ranks first also runs compaction, and the gauge
 `write_forwarding/cluster_executor` is true on it. The log line for a peer-set change names
 the executor.
 
+## Change search
+
+The public REST change list (`GET /changes/` and `GET /a/changes/`) and the built-in SSH
+`gerrit query` prefer the same executor as writes. A browser session keeps its account,
+including for `owner:self`. Anonymous searches of the public list retain anonymous visibility.
+The SSH peer executes the same formatter and query options. An impersonated request, SSH
+plugin options, SSH tracing or an applicable deadline, and REST token or method-override parameters
+keep the query at entry. Configure the same `gerrit.canonicalWebUrl` on every pod so both return public links. A pod without it serves searches locally. Fetches, clones, detail requests and in-process queries run as before.
+
+Each node still replays every repository into its own index. A full relay pool, an unreachable
+peer, or its 503 before output sends a search through the entry node's normal freshness checks
+once. A search failure does not evict the write executor. An authorization denial stands.
+Forwarding improves first-read visibility while the writer and search executor coincide.
+Fallback, changes in membership and asynchronously indexed writes can still expose replay
+lag. When both indexes are past the search-age bound clients still get an unavailable error.
+
 ## Peer membership
 
 The plugin supplies its StatefulSet pod name through `HOSTNAME` and supplies addresses from
@@ -63,7 +79,7 @@ The entry node authenticates the user and applies Gerrit's CSRF check. An identi
 eligible request takes at most one hop. The destination checks its own node name, the request's
 eligibility under its own placement, the account's active state and the permissions for the
 operation. Only its private connector accepts a peer identity. The public connector rejects
-peer headers and `/peerz`.
+peer headers, `/peerz` and the private SSH query handler.
 
 | Entry request | How it executes |
 | --- | --- |
@@ -84,7 +100,7 @@ These execute where they arrive, on every node. The reason is the label of
 
 | Request | Reason |
 | --- | --- |
-| Reads and SSH commands other than `git-receive-pack` | not counted |
+| Reads other than the REST change list, and SSH commands other than `git-receive-pack` or `gerrit query` | not counted |
 | REST writes under `/config/` and `/plugins/`, which administer one node | `config`, `plugins` |
 | REST writes under any other top-level collection | `endpoint` |
 | Reviewed flags, which each node stores for itself | `reviewed` |
@@ -189,7 +205,7 @@ pod can lose its final reply.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `write_forwarding/requests` | `transport`: `http`, `ssh`; `outcome` | Writes by what the entry node did with them. |
+| `write_forwarding/requests` | `transport`: `http`, `ssh`, `http_query`, `ssh_query`; `outcome` | Writes and searches by routing outcome. |
 | `write_forwarding/ineligible` | `transport`, `reason` | Writes kept at entry, by the reason in [Request handling](#request-handling). |
 | `write_forwarding/peers` | | Peers this node may hand writes to. |
 | `write_forwarding/cluster_executor` | | Whether this node is the executor. |

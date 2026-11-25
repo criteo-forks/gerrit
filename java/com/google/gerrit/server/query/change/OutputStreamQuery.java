@@ -213,6 +213,7 @@ public class OutputStreamQuery {
         ErrorMessage m = new ErrorMessage();
         m.message = "query disabled";
         show(m);
+        out.flush();
         return;
       }
 
@@ -255,12 +256,11 @@ public class OutputStreamQuery {
         m.message = e.getMessage();
         show(m);
       }
+      // Flushing an empty HTTP stream commits success. Leave it untouched when the
+      // freshness checks throw so the peer servlet can still report unavailability.
+      out.flush();
     } finally {
-      try {
-        out.flush();
-      } finally {
-        out = null;
-      }
+      out = null;
     }
   }
 

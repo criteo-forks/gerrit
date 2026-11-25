@@ -24,6 +24,7 @@ import com.google.gerrit.httpd.auth.ldap.LdapAuthModule;
 import com.google.gerrit.httpd.gitweb.GitwebModule;
 import com.google.gerrit.lifecycle.LifecycleModule;
 import com.google.gerrit.server.RemotePeer;
+import com.google.gerrit.server.account.AccountAttributeLoader;
 import com.google.gerrit.server.config.AuthConfig;
 import com.google.gerrit.server.config.GerritOptions;
 import com.google.gerrit.server.config.GerritRequestModule;
@@ -52,6 +53,7 @@ public class WebModule extends LifecycleModule {
 
     bind(RequestScopePropagator.class).to(GuiceRequestScopePropagator.class);
     bind(HttpRequestContext.class);
+    factory(AccountAttributeLoader.Factory.class);
 
     installAuthModule();
     if (options.enableMasterFeatures()) {

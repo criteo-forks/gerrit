@@ -58,6 +58,8 @@ public abstract class SshCommand extends BaseCommand {
   @Option(name = "--deadline", usage = "deadline after which the request should be aborted")
   private String deadline;
 
+  private boolean hasDeadline;
+
   protected PrintWriter stdout;
   protected PrintWriter stderr;
 
@@ -80,10 +82,10 @@ public abstract class SshCommand extends BaseCommand {
                       .build();
               Throwable error = null;
               try (RequestStateContext requestStateContext =
-                  RequestStateContext.open()
-                      .setPerformanceSummaryProvider(performanceLogContext)
-                      .addRequestStateProvider(
-                          deadlineCheckerFactory.create(requestInfo, deadline))) {
+                  RequestStateContext.open().setPerformanceSummaryProvider(performanceLogContext)) {
+                DeadlineChecker checker = deadlineCheckerFactory.create(requestInfo, deadline);
+                requestStateContext.addRequestStateProvider(checker);
+                hasDeadline = checker.hasDeadline();
                 requestListeners.runEach(l -> l.onRequest(requestInfo));
                 SshCommand.this.run();
               } catch (InvalidDeadlineException e) {
@@ -116,6 +118,11 @@ public abstract class SshCommand extends BaseCommand {
           }
         },
         AccessPath.SSH_COMMAND);
+  }
+
+  /** Requests with command-scoped tracing or deadlines must run in this SSH context. */
+  protected final boolean hasRequestOptions() {
+    return trace || TraceContext.isTracing() || deadline != null || hasDeadline;
   }
 
   protected abstract void run() throws UnloggedFailure, Failure, Exception;

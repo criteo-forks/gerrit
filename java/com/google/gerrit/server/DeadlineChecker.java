@@ -191,6 +191,11 @@ public class DeadlineChecker implements RequestStateProvider {
     this.deadline = timeout > 0 ? Optional.of(start + timeout) : Optional.empty();
   }
 
+  /** Whether this request has an enforced or advisory deadline in its current context. */
+  public boolean hasDeadline() {
+    return deadline.isPresent() || !advisoryDeadlines.isEmpty();
+  }
+
   private void logDeadlines(
       Optional<ServerDeadline> serverSideDeadline, Optional<Long> clientedProvidedTimeout) {
     if (serverSideDeadline.isPresent()) {

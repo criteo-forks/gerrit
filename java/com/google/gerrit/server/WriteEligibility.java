@@ -143,22 +143,44 @@ public final class WriteEligibility {
     if (namesPlugin(rest)) {
       return Decision.local("plugin");
     }
-    if (query != null) {
-      for (String pair : Splitter.on('&').split(query)) {
-        int equals = pair.indexOf('=');
-        String name = decode(equals < 0 ? pair : pair.substring(0, equals));
-        if (name == null) {
-          return Decision.local("query");
-        }
-        if (TOKEN_PARAMETERS.contains(name)) {
-          return Decision.local("token_query");
-        }
-      }
+    String queryReason = queryRefusal(query);
+    if (queryReason != null) {
+      return Decision.local(queryReason);
     }
     if (type != null && FORM_TYPES.contains(type)) {
       return Decision.local("form");
     }
     return new Decision(CLUSTER_KEY, null);
+  }
+
+  /** The public change-list resource, including searches with several q parameters. */
+  public static boolean changeSearch(
+      String method, String path, @Nullable String query, long length, boolean transferEncoded) {
+    return method.equals("GET")
+        && (path.equals("/changes")
+            || path.equals("/changes/")
+            || path.equals("/a/changes")
+            || path.equals("/a/changes/"))
+        && length <= 0
+        && !transferEncoded
+        && queryRefusal(query) == null;
+  }
+
+  @Nullable
+  private static String queryRefusal(@Nullable String query) {
+    if (query != null) {
+      for (String pair : Splitter.on('&').split(query)) {
+        int equals = pair.indexOf('=');
+        String name = decode(equals < 0 ? pair : pair.substring(0, equals));
+        if (name == null) {
+          return "query";
+        }
+        if (TOKEN_PARAMETERS.contains(name)) {
+          return "token_query";
+        }
+      }
+    }
+    return null;
   }
 
   /** Whether the request reads or writes through {@code git-receive-pack}. */

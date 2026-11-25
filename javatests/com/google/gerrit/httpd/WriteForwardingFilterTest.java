@@ -135,7 +135,9 @@ public class WriteForwardingFilterTest {
     when(user.isIdentifiedUser()).thenReturn(true);
     when(user.getAccountId()).thenReturn(Account.id(42));
     peer = new FakePeer(PEER);
-    forwarding = node(SELF, FakePeer.config());
+    Config config = FakePeer.config();
+    config.setString("gerrit", null, "canonicalWebUrl", "https://gerrit.example.com/");
+    forwarding = node(SELF, config);
     filter = new WriteForwardingFilter(forwarding, 2, () -> session);
   }
 
@@ -216,6 +218,45 @@ public class WriteForwardingFilterTest {
     assertThat(executedHere.get()).isEqualTo(1);
     assertThat(peer.requests()).isEmpty();
     assertThat(req.bodyReads.get()).isEqualTo(0);
+  }
+
+  @Test
+  public void unconfiguredPublicUrlKeepsSearchLocal() throws Exception {
+    Config config = FakePeer.config();
+    var entry = new WriteForwardingFilter(node(SELF, config), 2, () -> session);
+    try {
+      entry.doFilter(
+          new Request("GET", "/a/changes/?q=owner:self", ""), new FakeHttpServletResponse(), chain);
+      assertThat(executedHere.get()).isEqualTo(1);
+      assertThat(peer.requests()).isEmpty();
+    } finally {
+      entry.destroy();
+    }
+  }
+
+  @Test
+  public void staleSearchFallsBackWithoutEvictingWriter() throws Exception {
+    peer.answer(503, java.util.Map.of(), "stale");
+    filter.doFilter(
+        new Request("GET", "/a/changes/?q=owner:self", ""), new FakeHttpServletResponse(), chain);
+    assertThat(executedHere.get()).isEqualTo(1);
+    assertThat(peer.requests()).hasSize(1);
+    assertThat(forwarding.preferredPeer(WriteEligibility.CLUSTER_KEY)).isPresent();
+  }
+
+  @Test
+  public void browserSearchNeedsNoCsrfTokenButMethodOverridesStayLocal() throws Exception {
+    when(session.isAccessPathOk(AccessPath.REST_API)).thenReturn(false);
+    filter.doFilter(
+        new Request("GET", "/changes/?q=status:open", ""), new FakeHttpServletResponse(), chain);
+    filter.doFilter(
+        new Request("GET", "/changes/?%24m=POST", ""), new FakeHttpServletResponse(), chain);
+    filter.doFilter(
+        new Request("GET", "/changes/?access_token=secret", ""),
+        new FakeHttpServletResponse(),
+        chain);
+    assertThat(peer.requests()).hasSize(1);
+    assertThat(executedHere.get()).isEqualTo(2);
   }
 
   @Test

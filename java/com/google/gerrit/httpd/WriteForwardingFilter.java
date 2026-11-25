@@ -22,6 +22,7 @@ import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.FluentLogger;
 import com.google.common.net.InetAddresses;
 import com.google.gerrit.server.AccessPath;
+import com.google.gerrit.server.AnonymousUser;
 import com.google.gerrit.server.CurrentUser;
 import com.google.gerrit.server.WriteEligibility;
 import com.google.gerrit.server.WriteEligibility.Decision;
@@ -76,6 +77,13 @@ public class WriteForwardingFilter implements Filter {
   private static final int CONNECT_TIMEOUT_MILLIS = 2_000;
   private static final int READ_TIMEOUT_MILLIS = 15 * 60 * 1000;
   private static final int MAX_CONNECTIONS = 4096;
+  private static final RequestConfig SEARCH_CONFIG =
+      RequestConfig.custom()
+          .setConnectTimeout(CONNECT_TIMEOUT_MILLIS)
+          .setSocketTimeout(WriteForwarding.QUERY_TIMEOUT_MILLIS)
+          .setConnectionRequestTimeout(CONNECT_TIMEOUT_MILLIS)
+          .setNormalizeUri(false)
+          .build();
 
   /** Headers that describe one connection, or that the client library sets from the body. */
   private static final ImmutableSet<String> NOT_COPIED =
@@ -126,6 +134,7 @@ public class WriteForwardingFilter implements Filter {
 
   private final WriteForwarding forwarding;
   private final Semaphore handingOver;
+  private final Semaphore searches;
   private final CloseableHttpClient client;
 
   @Inject
@@ -139,6 +148,7 @@ public class WriteForwardingFilter implements Filter {
     this.sessions = sessions;
     this.forwarding = forwarding;
     this.handingOver = new Semaphore(maxHandingOver);
+    searches = new Semaphore(maxHandingOver / 2);
     this.client =
         HttpClients.custom()
             .setSSLContext(forwarding.tls())
@@ -199,50 +209,69 @@ public class WriteForwardingFilter implements Filter {
   private boolean handedOver(HttpServletRequest req, HttpServletResponse rsp) throws IOException {
     String method = req.getMethod();
     String path = req.getRequestURI().substring(req.getContextPath().length());
-    Decision decision = eligibility(forwarding, req, path);
+    boolean search = changeSearch(req, path);
+    if (search && !forwarding.canRelaySearch()) {
+      return false;
+    }
+    String protocol = search ? "http_query" : "http";
+    Decision decision =
+        search ? new Decision(WriteEligibility.CLUSTER_KEY, null) : eligibility(req, path);
     if (!decision.write()) {
       return false;
     }
     if (!decision.eligible()) {
-      forwarding.ineligible("http", decision.reason());
+      forwarding.ineligible(protocol, decision.reason());
       return false;
     }
     if (req.getHeader("X-Gerrit-RunAs") != null) {
-      forwarding.ineligible("http", "run_as");
+      forwarding.ineligible(protocol, "run_as");
       return false;
     }
     Optional<Peer> peer = forwarding.preferredPeer(decision.key());
     if (peer.isEmpty()) {
-      forwarding.count("http", "local");
+      forwarding.count(protocol, "local");
       return false;
     }
     WebSession session = sessions.get();
     CurrentUser user = session.getUser();
     boolean git = WriteEligibility.gitWrite(method, path);
-    String kept =
-        !user.isIdentifiedUser()
-            ? "anonymous"
-            : user.isImpersonated()
-                ? "impersonated"
-                // A cookie session has this path only with the session's CSRF token.
-                : !git && !session.isAccessPathOk(AccessPath.REST_API) ? "csrf" : null;
+    String kept = null;
+    if (!user.isIdentifiedUser()
+        && !(search && user instanceof AnonymousUser && !path.startsWith("/a/"))) {
+      kept = "anonymous";
+    } else if (user.isImpersonated()) {
+      kept = "impersonated";
+    } else if (!search && !git && !session.isAccessPathOk(AccessPath.REST_API)) {
+      kept = "csrf";
+    }
     if (kept != null) {
-      forwarding.ineligible("http", kept);
+      forwarding.ineligible(protocol, kept);
       return false;
     }
-    if (!handingOver.tryAcquire()) {
-      forwarding.count("http", "busy");
+    Semaphore permits = search ? searches : handingOver;
+    if (!permits.tryAcquire()) {
+      forwarding.count(protocol, "busy");
       return false;
     }
     try {
-      return forward(req, rsp, peer.get(), user);
+      return forward(req, rsp, peer.get(), user, search, protocol);
     } finally {
-      handingOver.release();
+      permits.release();
     }
   }
 
+  static boolean changeSearch(HttpServletRequest req, String path) {
+    return req.getHeader("X-HTTP-Method-Override") == null
+        && WriteEligibility.changeSearch(
+            req.getMethod(),
+            path,
+            req.getQueryString(),
+            req.getContentLengthLong(),
+            req.getHeader("Transfer-Encoding") != null);
+  }
+
   /** What both ends of a hand-over ask about a request. */
-  static Decision eligibility(WriteForwarding forwarding, HttpServletRequest req, String path) {
+  static Decision eligibility(HttpServletRequest req, String path) {
     return WriteEligibility.http(
         req.getMethod(),
         path,
@@ -259,17 +288,21 @@ public class WriteForwardingFilter implements Filter {
    *     nothing was written to the response
    */
   private boolean forward(
-      HttpServletRequest req, HttpServletResponse rsp, Peer peer, CurrentUser user)
+      HttpServletRequest req,
+      HttpServletResponse rsp,
+      Peer peer,
+      CurrentUser user,
+      boolean search,
+      String protocol)
       throws IOException {
-    // The only read that is handed over is a receive-pack advertisement.
-    boolean advertisement = "GET".equals(req.getMethod());
+    boolean read = "GET".equals(req.getMethod());
     HttpUriRequest out;
     ClientBody body = new ClientBody(req);
     try {
-      out = copy(req, body, user, peer);
+      out = copy(req, body, user, peer, search);
     } catch (IllegalArgumentException unforwardable) {
       logger.atFine().withCause(unforwardable).log("Not forwarding %s", req.getRequestURI());
-      forwarding.ineligible("http", "unforwardable");
+      forwarding.ineligible(protocol, "unforwardable");
       return false;
     }
     CloseableHttpResponse answer;
@@ -280,26 +313,32 @@ public class WriteForwardingFilter implements Filter {
         // The client stopped sending; the peer is not at fault and there is nobody to answer.
         throw failure;
       }
-      forwarding.failed(peer);
-      if (advertisement || (body.in == null && neverConnected(failure))) {
+      if (!search) {
+        forwarding.failed(peer);
+      }
+      if (read || (body.in == null && neverConnected(failure))) {
         logger.atInfo().withCause(failure).log(
             "Write forwarding: executing %s %s here; no answer from %s",
             req.getMethod(), req.getRequestURI(), peer.name());
-        forwarding.count("http", "fallback");
+        forwarding.count(protocol, "fallback");
         return false;
       }
       logger.atWarning().withCause(failure).log(
           "Write forwarding: %s failed while handling %s %s",
           peer.name(), req.getMethod(), req.getRequestURI());
-      forwarding.count("http", "failed");
+      forwarding.count(protocol, "failed");
       refuse(rsp, peer);
       return true;
     }
     try (answer) {
       int status = answer.getStatusLine().getStatusCode();
-      if (advertisement && status == SC_SERVICE_UNAVAILABLE) {
-        forwarding.failed(peer);
-        forwarding.count("http", "fallback");
+      if (read
+          && status == SC_SERVICE_UNAVAILABLE
+          && answer.getFirstHeader(WriteForwarding.REFUSED_HEADER) == null) {
+        if (!search) {
+          forwarding.failed(peer);
+        }
+        forwarding.count(protocol, "fallback");
         return false;
       }
       Header refused = answer.getFirstHeader(WriteForwarding.REFUSED_HEADER);
@@ -311,19 +350,19 @@ public class WriteForwardingFilter implements Filter {
         if (!WriteForwarding.executedAtEntry(reason)) {
           // Do not execute at entry after a denial or an unknown refusal.
           boolean denial = WriteForwarding.denial(reason);
-          forwarding.count("http", denial ? "denied" : "failed");
+          forwarding.count(protocol, denial ? "denied" : "failed");
           refused(rsp, peer, denial);
           return true;
         }
-        if ("unavailable".equals(reason)) {
+        if (!search && "unavailable".equals(reason)) {
           forwarding.failed(peer);
         }
         // The peer executed nothing. With the body still unread, this node executes the request.
         if (body.in == null) {
-          forwarding.count("http", "refused");
+          forwarding.count(protocol, "refused");
           return false;
         }
-        forwarding.count("http", "rejected");
+        forwarding.count(protocol, "rejected");
         unavailable(rsp, peer);
         return true;
       }
@@ -342,17 +381,17 @@ public class WriteForwardingFilter implements Filter {
         try (InputStream content = entity.getContent()) {
           relay(content, rsp.getOutputStream());
         } catch (IOException failure) {
-          forwarding.count("http", "failed");
+          forwarding.count(protocol, "failed");
           throw failure;
         }
       }
-      forwarding.count("http", "forwarded");
+      forwarding.count(protocol, "forwarded");
       return true;
     }
   }
 
   private HttpUriRequest copy(
-      HttpServletRequest req, ClientBody body, CurrentUser user, Peer peer) {
+      HttpServletRequest req, ClientBody body, CurrentUser user, Peer peer, boolean search) {
     String query = req.getQueryString();
     URI target = URI.create(req.getRequestURI() + (query == null ? "" : "?" + query));
     if (target.getScheme() != null || target.getRawAuthority() != null) {
@@ -360,6 +399,9 @@ public class WriteForwardingFilter implements Filter {
       throw new IllegalArgumentException("not a path: " + req.getRequestURI());
     }
     RequestBuilder out = RequestBuilder.create(req.getMethod()).setUri(target);
+    if (search) {
+      out.setConfig(SEARCH_CONFIG);
+    }
     for (String name : Collections.list(req.getHeaderNames())) {
       if (REQUEST_HEADERS.contains(name.toLowerCase(Locale.US))) {
         for (String value : Collections.list(req.getHeaders(name))) {
@@ -374,7 +416,9 @@ public class WriteForwardingFilter implements Filter {
     if (address == null || !InetAddresses.isInetAddress(address)) {
       throw new IllegalArgumentException("unknown client address");
     }
-    out.setHeader(WriteForwarding.ACCOUNT_HEADER, Integer.toString(user.getAccountId().get()));
+    out.setHeader(
+        WriteForwarding.ACCOUNT_HEADER,
+        user.isIdentifiedUser() ? Integer.toString(user.getAccountId().get()) : "anonymous");
     out.setHeader(WriteForwarding.ADDRESS_HEADER, address);
     out.setHeader(WriteForwarding.FORWARDED_HEADER, peer.name());
     boolean read = "GET".equals(req.getMethod()) || "HEAD".equals(req.getMethod());

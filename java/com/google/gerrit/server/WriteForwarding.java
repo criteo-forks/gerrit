@@ -105,6 +105,14 @@ public class WriteForwarding implements LifecycleListener {
   public static final Key<Predicate<String>> EXECUTOR_KEY =
       Key.get(new TypeLiteral<Predicate<String>>() {}, Names.named(EXECUTOR));
 
+  /** Private endpoint for a parsed SSH change query. */
+  public static final String SSH_QUERY_PATH = "/peer-query";
+
+  public static final String SSH_QUERY_TYPE = "application/vnd.gerrit.ssh-query+json";
+  public static final String SSH_RESULT_TYPE = "application/vnd.gerrit.ssh-query-result";
+  public static final int QUERY_TIMEOUT_MILLIS = 5000;
+  public static final int MAX_SSH_QUERY_BYTES = 64 * 1024;
+
   /** Private readiness and node identity endpoint. */
   public static final String HELLO_PATH = "/peerz";
 
@@ -194,6 +202,7 @@ public class WriteForwarding implements LifecycleListener {
   private final String contextPath;
   private final int port;
   @Nullable private final SSLContext tls;
+  private final boolean canonicalUrlConfigured;
   private final GerritRuntime runtime;
   private final Counter2<String, String> requests;
   private final Counter2<String, String> ineligible;
@@ -236,6 +245,8 @@ public class WriteForwarding implements LifecycleListener {
     this.addresses = addresses;
     this.health = health;
     this.tls = configuredTls(config);
+    String canonicalUrl = config.getString("gerrit", null, "canonicalWebUrl");
+    canonicalUrlConfigured = canonicalUrl != null && !canonicalUrl.isBlank();
     WriteEligibility.validatePlacement(config.getString("walgerrit", null, "placement"));
     joinProbes = config.getIntInRange("walgerrit", null, "forwardingJoinProbes", 1, 3600, 1);
     drainMillis = config.getTimeUnit("walgerrit", null, "drainOnStop", 0, TimeUnit.MILLISECONDS);
@@ -247,8 +258,8 @@ public class WriteForwarding implements LifecycleListener {
     this.requests =
         metrics.newCounter(
             "write_forwarding/requests",
-            new Description("Writes that this node handed, or tried to hand, to a peer").setRate(),
-            field("transport", "ssh or http"),
+            new Description("Writes and change searches that this node routed").setRate(),
+            field("transport", "ssh, http, ssh_query or http_query"),
             field(
                 "outcome",
                 "forwarded: the peer answered; local: this node is the preferred executor;"
@@ -265,7 +276,7 @@ public class WriteForwarding implements LifecycleListener {
             new Description(
                     "Writes executed where they arrived because they may not be handed over")
                 .setRate(),
-            field("transport", "ssh or http"),
+            field("transport", "ssh, http, ssh_query or http_query"),
             field("reason", "why the write may not be handed over"));
     metrics.newCallbackMetric(
         "write_forwarding/peers",
@@ -335,6 +346,11 @@ public class WriteForwarding implements LifecycleListener {
       prober.shutdownNow();
       prober = null;
     }
+  }
+
+  /** A privately executed query must be able to build the same public links as the entry. */
+  public boolean canRelaySearch() {
+    return active() && canonicalUrlConfigured;
   }
 
   /** Whether this node hands writes over at all: it has a cluster key and a name. */

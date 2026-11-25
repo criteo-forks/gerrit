@@ -15,6 +15,7 @@ package com.google.gerrit.acceptance.forwarding;
 
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.TruthJUnit.assume;
+import static com.google.gerrit.acceptance.WaitUtil.waitUntil;
 import static com.google.gerrit.acceptance.testsuite.project.TestProjectUpdate.block;
 import static com.google.gerrit.server.group.SystemGroupBackend.REGISTERED_USERS;
 import static com.google.gerrit.testing.GerritJUnit.assertThrows;
@@ -364,6 +365,77 @@ public class WriteForwardingIT extends AbstractDaemonTest {
     assertThat(peer.requests().get(0).header(WriteForwarding.FORWARDED_HEADER)).isEqualTo(PEER);
     ChangeInfo change = gApi.changes().id(pushed.getChangeId()).get();
     assertThat(change.labels.get("Code-Review").recommended._accountId).isEqualTo(user.id().get());
+  }
+
+  @Test
+  public void restAndSshSearchThePeerAsTheCaller() throws Exception {
+    var pushed =
+        pushFactory.create(user.newIdent(), cloneProject(peerProject, user)).to("refs/for/master");
+    pushed.assertOkStatus();
+    assertThat(pushed.getChange().change().getOwner()).isEqualTo(user.id());
+    String id = pushed.getChangeId();
+    join();
+    var rest =
+        userRestSession.get(
+            "/changes/?q=" + Url.encode("owner:self change:" + id) + "&q=status:abandoned");
+    rest.assertOK();
+    assertThat(com.google.common.io.CharStreams.toString(rest.getReader())).contains(id);
+    assertThat(peer.requests()).hasSize(1);
+    // A client can finish reading the body before the relay counts its completed response.
+    waitUntil(
+        () -> metrics.getCount(COUNTER, "http_query", "forwarded") == 1, Duration.ofSeconds(5));
+
+    String rows =
+        userSshSession.exec(
+            "gerrit query --format JSON --current-patch-set owner:self change:" + id);
+    userSshSession.assertSuccess();
+    assertThat(rows).contains(id);
+    assertThat(rows).contains("currentPatchSet");
+    assertThat(peer.requests()).hasSize(2);
+    assertThat(metrics.getCount(COUNTER, "ssh_query", "forwarded")).isEqualTo(1);
+  }
+
+  @Test
+  public void anonymousPeerSearchCannotSeePrivateChange() throws Exception {
+    var pushed =
+        pushFactory
+            .create(admin.newIdent(), cloneProject(peerProject))
+            .to("refs/for/master%private");
+    pushed.assertOkStatus();
+    join();
+    var rest = anonymousRestSession.get("/changes/?q=" + pushed.getChangeId());
+    rest.assertOK();
+    assertThat(com.google.common.io.CharStreams.toString(rest.getReader()).trim()).isEqualTo("[]");
+    assertThat(peer.requests()).hasSize(1);
+    assertThat(peer.requests().get(0).header(WriteForwarding.ACCOUNT_HEADER))
+        .isEqualTo("anonymous");
+  }
+
+  @Test
+  public void sshTruncationAfterOutputFailsWithoutRepeatingRows() throws Exception {
+    join();
+    peer.answer(
+        200,
+        java.util.Map.of("Content-Type", WriteForwarding.SSH_RESULT_TYPE),
+        "\000\000\000\003abc");
+    String result = userSshSession.exec("gerrit query owner:self");
+    userSshSession.assertFailure();
+    assertThat(result).isEqualTo("abc");
+    assertThat(metrics.getCount(COUNTER, "ssh_query", "fallback")).isEqualTo(0);
+  }
+
+  @Test
+  public void sshQueryFallbackAndDenialRespectPeerOutcome() throws Exception {
+    join();
+    peer.answer(503, java.util.Map.of(), "index is stale");
+    String rows = userSshSession.exec("gerrit query --format JSON owner:self");
+    userSshSession.assertSuccess();
+    assertThat(rows).contains("rowCount");
+    assertThat(metrics.getCount(COUNTER, "ssh_query", "fallback")).isEqualTo(1);
+    peer.refuse("account");
+    userSshSession.exec("gerrit query owner:self");
+    userSshSession.assertFailure();
+    assertThat(metrics.getCount(COUNTER, "ssh_query", "fallback")).isEqualTo(1);
   }
 
   @Test
