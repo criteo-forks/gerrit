@@ -21,6 +21,7 @@ import com.google.gerrit.entities.BranchNameKey;
 import com.google.gerrit.entities.Change;
 import com.google.gerrit.entities.Project;
 import com.google.gerrit.entities.RefNames;
+import com.google.gerrit.exceptions.StorageException;
 import com.google.gerrit.index.project.ProjectIndexer;
 import com.google.gerrit.metrics.Counter1;
 import com.google.gerrit.metrics.Description;
@@ -68,11 +69,13 @@ final class GerritIndexEventApplier
     implements IndexEventApplier, IndexEventApplier.ChangeDocuments {
   private static final Logger logger = LoggerFactory.getLogger(GerritIndexEventApplier.class);
   private static final String ZERO_OBJECT_ID = "0000000000000000000000000000000000000000";
+  private static final String KEEPING_DOCUMENT = "keeping its last document";
 
   private final WalGitRepositoryManager repositories;
   private final Project.NameKey allUsers;
   private final boolean reindexBranches;
   private final Counter1<String> changedDocuments;
+  private final UnparseableNotes unparseable;
   private final ChangeIndexer changeIndexer;
   private final AccountIndexer accountIndexer;
   private final GroupIndexer groupIndexer;
@@ -99,7 +102,8 @@ final class GerritIndexEventApplier
       Provider<InternalChangeQuery> changeQuery,
       OneOffRequestContext requestContext,
       ReplicatedCacheEvictions evictions,
-      @Named("changeid_project") Cache<Change.Id, String> changeIdProjectCache) {
+      @Named("changeid_project") Cache<Change.Id, String> changeIdProjectCache,
+      UnparseableNotes unparseable) {
     this.repositories = (WalGitRepositoryManager) repositories;
     this.reindexBranches = reindexOnBranchUpdate(config);
     changedDocuments =
@@ -119,6 +123,7 @@ final class GerritIndexEventApplier
     this.requestContext = requestContext;
     this.evictions = evictions;
     this.changeIdProjectCache = changeIdProjectCache;
+    this.unparseable = unparseable;
   }
 
   static boolean reindexOnBranchUpdate(Config config) {
@@ -133,8 +138,9 @@ final class GerritIndexEventApplier
     try (ManualRequestContext ignored = requestContext.open();
         EventReplay.Scope replaying = EventReplay.enter()) {
       for (int change : changes) {
-        indexOrDelete(project, Change.id(change));
-        changedDocuments.increment("metadata_batch");
+        if (indexOrDelete(project, Change.id(change))) {
+          changedDocuments.increment("metadata_batch");
+        }
       }
     }
   }
@@ -161,12 +167,21 @@ final class GerritIndexEventApplier
   }
 
   boolean reindexIfIndexedInContext(Change.Id change) {
+    ChangeNotes notes;
     try {
-      changeIndexer.index(changeNotesFactory.createCheckedUsingIndexLookup(change));
-      return true;
+      notes = changeNotesFactory.createCheckedUsingIndexLookup(change);
     } catch (NoSuchChangeException missing) {
       return false;
+    } catch (StorageException failure) {
+      if (!UnparseableNotes.caused(failure)) {
+        throw failure;
+      }
+      // The lookup hides its document's project; the cause names it.
+      unparseable.passed(null, change, KEEPING_DOCUMENT, failure);
+      return true;
     }
+    changeIndexer.index(notes);
+    return true;
   }
 
   @Override
@@ -291,13 +306,16 @@ final class GerritIndexEventApplier
     }
 
     for (Change.Id change : projectChanges) {
+      boolean written = true;
       if (deletedProjectChanges.contains(change)) {
         changeIndexer.delete(change);
       } else {
-        indexOrDelete(project, change);
+        written = indexOrDelete(project, change);
       }
       indexed.add(change.get());
-      changedDocuments.increment("metadata");
+      if (written) {
+        changedDocuments.increment("metadata");
+      }
     }
     for (Map.Entry<Change.Id, Boolean> change : allUsersChanges.entrySet()) {
       if (!reindexIfIndexedInContext(change.getKey()) && !change.getValue()) {
@@ -324,16 +342,16 @@ final class GerritIndexEventApplier
     Set<Change.Id> alreadyIndexed = projectChanges;
     for (BranchNameKey branch : branches) {
       for (ChangeData change : changeQuery.get().byBranchNew(branch)) {
-        if (!alreadyIndexed.contains(change.getId())) {
-          indexOrDelete(change.project(), change.getId());
+        if (!alreadyIndexed.contains(change.getId())
+            && indexOrDelete(change.project(), change.getId())) {
           changedDocuments.increment("branch_tip");
         }
       }
     }
     if (projectConfigChanged) {
       for (ChangeData change : changeQuery.get().byProjectOpen(project)) {
-        if (!alreadyIndexed.contains(change.getId())) {
-          indexOrDelete(change.project(), change.getId());
+        if (!alreadyIndexed.contains(change.getId())
+            && indexOrDelete(change.project(), change.getId())) {
           changedDocuments.increment("project_config");
         }
       }
@@ -343,9 +361,12 @@ final class GerritIndexEventApplier
 
   /**
    * Indexes a change of {@code project} as the repository holds it now. A change with no meta ref
-   * loses its document, as in Gerrit's asynchronous index task.
+   * loses its document, as in Gerrit's asynchronous index task. A change whose notes do not parse
+   * keeps the document it has.
+   *
+   * @return whether the change's document was written or deleted
    */
-  private void indexOrDelete(Project.NameKey project, Change.Id id) {
+  private boolean indexOrDelete(Project.NameKey project, Change.Id id) {
     ChangeNotes notes;
     try {
       notes = changeNotesFactory.createChecked(project, id);
@@ -355,9 +376,16 @@ final class GerritIndexEventApplier
           id,
           project.get());
       changeIndexer.delete(id);
-      return;
+      return true;
+    } catch (StorageException failure) {
+      if (!UnparseableNotes.caused(failure)) {
+        throw failure;
+      }
+      unparseable.passed(project, id, KEEPING_DOCUMENT, failure);
+      return false;
     }
     changeIndexer.index(notes);
+    return true;
   }
 
   private static void collectAllUsersUpdate(

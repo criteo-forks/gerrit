@@ -20,6 +20,7 @@ import static com.google.gerrit.acceptance.testsuite.project.TestProjectUpdate.a
 import static com.google.gerrit.server.group.SystemGroupBackend.REGISTERED_USERS;
 import static com.google.gerrit.server.project.testing.TestLabels.value;
 import static com.google.gerrit.testing.GerritJUnit.assertThrows;
+import static com.google.gerrit.testing.TestActionRefUpdateContext.openTestRefUpdateContext;
 
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.MoreCollectors;
@@ -36,11 +37,13 @@ import com.google.gerrit.acceptance.testsuite.request.RequestScopeOperations;
 import com.google.gerrit.common.Nullable;
 import com.google.gerrit.entities.Change;
 import com.google.gerrit.entities.LabelFunction;
+import com.google.gerrit.entities.RefNames;
 import com.google.gerrit.entities.SubmitRequirement;
 import com.google.gerrit.entities.SubmitRequirementExpression;
 import com.google.gerrit.entities.SubmitRequirementExpressionResult;
 import com.google.gerrit.entities.SubmitRequirementExpressionResult.Status;
 import com.google.gerrit.entities.SubmitRequirementResult;
+import com.google.gerrit.extensions.api.changes.RevertInput;
 import com.google.gerrit.extensions.api.changes.ReviewInput;
 import com.google.gerrit.extensions.common.ChangeInfo;
 import com.google.gerrit.extensions.common.ChangeInput;
@@ -54,9 +57,12 @@ import com.google.gerrit.server.query.change.ChangeQueryBuilder;
 import com.google.gerrit.server.query.change.ChangeQueryBuilder.ChangeIsOperandFactory;
 import com.google.gerrit.server.query.change.InternalChangeQuery;
 import com.google.gerrit.server.query.change.SubmitRequirementPredicate;
+import com.google.gerrit.server.update.context.RefUpdateContext;
 import com.google.inject.Inject;
 import com.google.inject.Provider;
 import java.util.Optional;
+import org.eclipse.jgit.lib.RefUpdate;
+import org.eclipse.jgit.lib.Repository;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -495,6 +501,45 @@ public class SubmitRequirementsEvaluatorIT extends AbstractDaemonTest {
         changeQueryProvider.get().byLegacyChangeId(Change.Id.tryParse(revertId).get()).get(0);
     result = evaluator.evaluateRequirement(sr, revertChangeData);
     assertThat(result.status()).isEqualTo(SubmitRequirementResult.Status.SATISFIED);
+  }
+
+  @Test
+  @GerritConfig(name = "index.type", value = "lucene")
+  public void revertOfMissingChangeIsIndexedWithoutPurity() throws Exception {
+    approve(changeId);
+    gApi.changes().id(changeId).current().submit();
+    RevertInput revertInput = new RevertInput();
+    revertInput.topic = "revert-topic";
+    int revert = gApi.changes().id(changeId).revert(revertInput).get()._number;
+
+    try (RefUpdateContext ctx = openTestRefUpdateContext();
+        Repository repo = repoManager.openRepository(project)) {
+      RefUpdate original = repo.updateRef(RefNames.changeMetaRef(changeData.getId()));
+      original.setForceUpdate(true);
+      assertThat(original.delete()).isEqualTo(RefUpdate.Result.FORCED);
+    }
+    gApi.changes().id(project.get(), revert).index();
+
+    assertThat(
+            gApi.changes().query("topic:revert-topic status:open").get().stream()
+                .map(change -> change._number))
+        .containsExactly(revert);
+    assertThat(gApi.changes().query("topic:revert-topic is:pure-revert").get()).isEmpty();
+
+    SubmitRequirement sr =
+        createSubmitRequirement(
+            /* applicabilityExpr= */ "project:" + project.get(),
+            /* submittabilityExpr= */ "-is:pure-revert",
+            /* overrideExpr= */ "");
+    SubmitRequirementResult result =
+        evaluator.evaluateRequirement(
+            sr, changeQueryProvider.get().byLegacyChangeId(Change.id(revert)).get(0));
+    assertThat(result.status()).isEqualTo(SubmitRequirementResult.Status.ERROR);
+    assertThat(result.submittabilityExpressionResult().get().errorMessage().get())
+        .isEqualTo(
+            String.format(
+                "Change %s is a revert of change %s, which does not exist",
+                revert, changeData.getId()));
   }
 
   @Test

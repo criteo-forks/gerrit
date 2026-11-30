@@ -413,6 +413,30 @@ public class ChangeNotesParserTest extends AbstractChangeNotesTest {
   }
 
   @Test
+  public void parseAttention() throws Exception {
+    assertParseFails("Update change\n\nPatch-set: 1\nAttention: {not json\n");
+    assertParseFails("Update change\n\nPatch-set: 1\nAttention: {}\n");
+    assertParseFails(
+        "Update change\n\nPatch-set: 1\nAttention: {\"person_ident\":\""
+            + FQ_USER_IDENT
+            + "\\u003e\",\"reason\":\"no operation\"}\n");
+  }
+
+  @Test
+  public void parseCustomKeyedValue() throws Exception {
+    assertParseSucceeds(
+        "Update change\n"
+            + "\n"
+            + "Branch: refs/heads/master\n"
+            + "Change-id: I577fb248e474018276351785930358ec0450e9f7\n"
+            + "Patch-set: 1\n"
+            + "Custom-Keyed-Value: key=value\n"
+            + "Custom-Keyed-Value: removed=\n"
+            + "Subject: This is a test change\n");
+    assertParseFails("Update change\n\nPatch-set: 1\nCustom-Keyed-Value: key\n");
+  }
+
+  @Test
   public void parseBranch() throws Exception {
     assertParseSucceeds(
         "Update change\n"

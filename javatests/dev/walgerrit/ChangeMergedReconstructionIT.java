@@ -51,9 +51,13 @@ import dev.walgerrit.ChangeMergedReconstruction.RefChange;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import org.eclipse.jgit.lib.CommitBuilder;
 import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.ObjectInserter;
 import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
+import org.eclipse.jgit.revwalk.RevCommit;
+import org.eclipse.jgit.revwalk.RevWalk;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
@@ -194,6 +198,49 @@ public class ChangeMergedReconstructionIT extends AbstractDaemonTest {
       assertThat(reconstruction.fire(project, merge)).isEqualTo(Fired.FIRED);
     }
     assertThat(mergedEvents).containsExactlyElementsIn(fired);
+  }
+
+  @Test
+  public void aChangeWhoseNotesDoNotParseIsLeftOutOfItsTransactionsMerges() throws Exception {
+    PushOneCommit.Result parent = createChange();
+    PushOneCommit.Result child = createChange();
+    approve(parent.getChangeId());
+    approve(child.getChangeId());
+    transactions.clear();
+    gApi.changes().id(child.getChangeId()).current().submit();
+    List<RefChange> submit = transactionOf(child.getChange().getId());
+
+    // The parent's notes end with a footer the parser rejects.
+    String parentMeta = RefNames.changeMetaRef(parent.getChange().getId());
+    ObjectId unparseable;
+    try (Repository repository = repoManager.openRepository(project);
+        ObjectInserter inserter = repository.newObjectInserter();
+        RevWalk walk = new RevWalk(repository)) {
+      RevCommit merged = walk.parseCommit(repository.exactRef(parentMeta).getObjectId());
+      CommitBuilder commit = new CommitBuilder();
+      commit.setParentId(merged);
+      commit.setTreeId(merged.getTree());
+      commit.setAuthor(merged.getAuthorIdent());
+      commit.setCommitter(merged.getCommitterIdent());
+      commit.setMessage("Update patch set 1\n\nPatch-set: 1\nCustom-Keyed-Value: no separator\n");
+      unparseable = inserter.insert(commit);
+      inserter.flush();
+      RefUpdate update = repository.updateRef(parentMeta);
+      update.setNewObjectId(unparseable);
+      testRefAction(
+          () -> assertThat(update.update()).isEqualTo(RefUpdate.Result.FAST_FORWARD));
+    }
+    List<RefChange> transaction =
+        submit.stream()
+            .map(
+                ref ->
+                    ref.name().equals(parentMeta)
+                        ? new RefChange(parentMeta, ref.oldId(), unparseable)
+                        : ref)
+            .toList();
+
+    assertThat(reconstruction.mergesIn(project, transaction).stream().map(Merge::change))
+        .containsExactly(child.getChange().getId());
   }
 
   @Test

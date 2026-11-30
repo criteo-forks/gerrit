@@ -195,7 +195,9 @@ publishing refs. Writes that need an indexed project lookup still wait for that 
 earlier peer writes to the project. Whole-topic submission waits for replay across repositories.
 Search results on each node follow its own replay. See [Index events](index-events.md#change-lookups-wait-for-other-nodes-writes).
 
-A malformed payload, log gap or index failure stops progress for that repository. A stale or
+A malformed payload, log gap or index failure stops progress for that repository. A change with
+[unparseable notes](index-events.md#changes-whose-notes-do-not-parse) is the exception: replay
+keeps its last document and moves on. A stale or
 divergent cursor can trigger a full index rebuild. A starting node answers no request until it
 has completed a clean sweep; a failed background sweep revokes readiness. Readiness reports the
 last sweep, not a cross-repository snapshot or a barrier against later writes.

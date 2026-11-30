@@ -21,6 +21,7 @@ import com.google.gerrit.entities.AttentionSetUpdate;
 import com.google.gerrit.json.OutputFormat;
 import com.google.gerrit.server.config.GerritServerId;
 import com.google.gson.Gson;
+import com.google.gson.JsonParseException;
 import com.google.inject.Inject;
 import java.time.Instant;
 import java.util.Optional;
@@ -203,8 +204,18 @@ public class ChangeNoteUtil {
   /** The returned {@link Optional} holds the parsed entity or is empty if parsing failed. */
   static Optional<AttentionSetUpdate> attentionStatusFromJson(
       Instant timestamp, String attentionString, NoteDbUtil noteDbUtil) {
-    AttentionStatusInNoteDb inNoteDb =
-        gson.fromJson(attentionString, AttentionStatusInNoteDb.class);
+    AttentionStatusInNoteDb inNoteDb;
+    try {
+      inNoteDb = gson.fromJson(attentionString, AttentionStatusInNoteDb.class);
+    } catch (JsonParseException malformed) {
+      return Optional.empty();
+    }
+    if (inNoteDb == null
+        || inNoteDb.personIdent == null
+        || inNoteDb.operation == null
+        || inNoteDb.reason == null) {
+      return Optional.empty();
+    }
     PersonIdent personIdent = RawParseUtils.parsePersonIdent(inNoteDb.personIdent);
     if (personIdent == null) {
       return Optional.empty();

@@ -95,8 +95,28 @@ node has indexed it. A change leaves the list when:
 
 A process that starts reads the lists from its cursors and looks again.
 
-A missing or malformed `REF_UPDATE` payload, missing log entry, sequence error, index failure or
-cursor-write failure stops replay for that repository. Other repositories are still attempted.
+### Changes whose notes do not parse
+
+Wherever replay indexes a change whose NoteDb notes do not parse, it leaves the change's last
+document untouched, as Gerrit's own index task does. It logs a warning with the change and
+parser error, increments `walgerrit/index_events/unparseable_changes`, and passes the entry. The repository's later entries are applied and the node stays ready.
+
+[Change-merged event recovery](events.md#recovering-a-submits-change-merged-event-after-restart)
+logs and counts such a change the same way and still records the transaction's other merges.
+
+Searches and lookups see the change as its last document describes it, or not at all if it had
+none. A rebuild leaves it without a document. Repairing the notes updates the change's meta ref,
+which replay indexes like any other update.
+
+A revert whose reverted change is missing is indexed without its pure-revert field:
+`is:pure-revert` does not match it, and a submit requirement that evaluates `is:pure-revert` on
+it reports an error.
+
+### Repository replay failures
+
+A missing or malformed `REF_UPDATE` payload, missing log entry, sequence error, cursor-write
+failure or any other index failure stops replay for that repository. Other repositories are
+still attempted.
 
 A sweep replays a repository whose replay failed once more after the others. Before it does, it
 lists the store again and replays what is behind that listing, since what a failed entry needs
@@ -360,6 +380,9 @@ Additional writes can overlap a subsequent Lucene lookup.
 - A rebuild can overlap a lookup that passed the barrier, causing it to miss changes while
   indexes are emptied and refilled. The node revokes readiness before a rebuild; admitted requests
   can continue, but requests still waiting at the barrier are rejected.
+- A [change whose notes do not parse](#changes-whose-notes-do-not-parse) keeps its last document,
+  or stays absent if it had none. It blocks a whole-topic submission only while that document
+  still selects it as an open member of the topic.
 - Nodes that share a host name take one another's entries for their own and do not wait for
   them. Every node needs its own.
 - The barrier covers the decisions above. Queries, dashboards and other reads see the index as it
@@ -414,7 +437,8 @@ if a site extension indexes fields that depend on the destination tip. Project-c
 group and explicit change updates keep their own invalidations. The counter
 `walgerrit/index_events/change_documents` counts document replacements or removals by reason
 (`metadata`, `metadata_batch`, `branch_tip` and `project_config`). Retries count the work
-again.
+again. A change passed with unparseable notes is counted by
+`walgerrit/index_events/unparseable_changes` instead.
 
 `indexReplayLimit` counts all publications, including object, compaction and notification entries.
 If any repository exceeds the limit, the configured automatic rebuild covers all four logical

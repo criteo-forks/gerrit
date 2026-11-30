@@ -8,12 +8,17 @@ java_library(
     srcs = [
         "//plugins/walgerrit:src/main/java/dev/walgerrit/ChangeMergedReconstruction.java",
         "//plugins/walgerrit:src/main/java/dev/walgerrit/ChangeRefIds.java",
+        "//plugins/walgerrit:src/main/java/dev/walgerrit/UnparseableNotes.java",
     ],
     deps = [
         "//java/com/google/gerrit/common:annotations",
         "//java/com/google/gerrit/entities",
+        "//java/com/google/gerrit/exceptions",
+        "//java/com/google/gerrit/metrics",
         "//java/com/google/gerrit/server",
+        "//lib:guava",
         "//lib:jgit",
+        "//lib/flogger:api",
         "//lib/guice",
     ],
 )

@@ -255,6 +255,14 @@ class ChangeNotesParser {
   }
 
   ChangeNotesState parseAll() throws ConfigInvalidException, IOException {
+    try {
+      return parseHistory();
+    } catch (ConfigInvalidException malformed) {
+      throw new ChangeNotesParseException(malformed);
+    }
+  }
+
+  private ChangeNotesState parseHistory() throws ConfigInvalidException, IOException {
     // Don't include initial parse in timer, as this might do more I/O to page
     // in the block containing most commits. Later reads are not guaranteed to
     // avoid I/O, but often should.
@@ -882,9 +890,10 @@ class ChangeNotesParser {
     }
   }
 
-  private void parseCustomKeyedValues(ChangeNotesCommit commit) {
+  private void parseCustomKeyedValues(ChangeNotesCommit commit) throws ConfigInvalidException {
     for (String customKeyedValueLine : commit.getFooterLineValues(FOOTER_CUSTOM_KEYED_VALUE)) {
       String[] parts = customKeyedValueLine.split("=", 2);
+      checkFooter(parts.length == 2, FOOTER_CUSTOM_KEYED_VALUE, customKeyedValueLine);
       String key = parts[0];
       String value = parts[1];
       // Commits are parsed in reverse order and only the last set of values

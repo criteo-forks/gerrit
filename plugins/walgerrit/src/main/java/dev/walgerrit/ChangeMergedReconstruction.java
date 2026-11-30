@@ -21,6 +21,7 @@ import com.google.gerrit.entities.PatchSet;
 import com.google.gerrit.entities.PatchSetApproval;
 import com.google.gerrit.entities.Project;
 import com.google.gerrit.entities.RefNames;
+import com.google.gerrit.exceptions.StorageException;
 import com.google.gerrit.server.account.AccountCache;
 import com.google.gerrit.server.extensions.events.ChangeMerged;
 import com.google.gerrit.server.git.GitRepositoryManager;
@@ -60,7 +61,8 @@ import org.eclipse.jgit.revwalk.RevWalk;
  * <p>What the event says about the change besides the merge, its topic or its hashtags, is what
  * Gerrit's listeners read when the event is fired, here as for any event.
  *
- * <p>Uses Gerrit's types only, so that Gerrit's own tests can hold it against real submits.
+ * <p>Uses Gerrit's types and {@link UnparseableNotes} only, so that Gerrit's own tests can hold it
+ * against real submits.
  */
 @Singleton
 class ChangeMergedReconstruction {
@@ -102,22 +104,25 @@ class ChangeMergedReconstruction {
   private final OneOffRequestContext requestContext;
   // Only the daemon can fire events; init and reindex load this library too.
   private final Injector injector;
+  private final UnparseableNotes unparseable;
 
   @Inject
   ChangeMergedReconstruction(
       GitRepositoryManager repositories,
       ChangeNotes.Factory notesFactory,
       OneOffRequestContext requestContext,
-      Injector injector) {
+      Injector injector,
+      UnparseableNotes unparseable) {
     this.repositories = repositories;
     this.notesFactory = notesFactory;
     this.requestContext = requestContext;
     this.injector = injector;
+    this.unparseable = unparseable;
   }
 
   /**
    * The changes that became merged by {@code transaction}: the updates of one ref transaction of
-   * {@code project}, no more and no fewer.
+   * {@code project}, no more and no fewer. A change whose notes do not parse is left out.
    *
    * @throws IOException when the repository cannot be read, or lacks what the transaction wrote
    */
@@ -135,7 +140,15 @@ class ChangeMergedReconstruction {
         }
         // Most updates of a change are comments and votes; only a few of their commits are read.
         if (setsStatusMerged(repository, update)) {
-          merge(project, id, update, transaction).ifPresent(merges::add);
+          try {
+            merge(project, id, update, transaction).ifPresent(merges::add);
+          } catch (StorageException failure) {
+            if (!UnparseableNotes.caused(failure)) {
+              throw failure;
+            }
+            unparseable.passed(
+                project, id, "its change-merged event cannot be reconstructed", failure);
+          }
         }
       }
     } finally {

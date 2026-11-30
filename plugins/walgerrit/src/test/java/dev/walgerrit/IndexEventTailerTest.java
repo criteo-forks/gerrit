@@ -20,8 +20,22 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.common.cache.CacheBuilder;
+import com.google.gerrit.entities.Change;
 import com.google.gerrit.entities.Project;
+import com.google.gerrit.entities.RefNames;
+import com.google.gerrit.exceptions.StorageException;
+import com.google.gerrit.metrics.Counter0;
+import com.google.gerrit.metrics.Description;
+import com.google.gerrit.metrics.DisabledMetricMaker;
+import com.google.gerrit.server.config.AllUsersName;
 import com.google.gerrit.server.config.GerritRuntime;
+import com.google.gerrit.server.index.change.TestChangeIndexer;
+import com.google.gerrit.server.notedb.ChangeNotes;
+import com.google.gerrit.server.notedb.ChangeNotesParseException;
+import com.google.gerrit.server.project.NoSuchChangeException;
+import com.google.gerrit.server.project.ProjectCache;
+import com.google.gerrit.server.util.TestRequestContexts;
 import dev.walgerrit.ManifestReadCountTest.CountingObjectStore;
 import dev.walgerrit.proto.StorageProto.IndexCursor;
 import dev.walgerrit.proto.StorageProto.Manifest;
@@ -32,10 +46,12 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -44,6 +60,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.eclipse.jgit.lib.Config;
 import org.eclipse.jgit.lib.Constants;
 import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.ObjectLoader;
 import org.eclipse.jgit.lib.RefUpdate;
 import org.eclipse.jgit.lib.Repository;
 import org.junit.jupiter.api.Test;
@@ -102,6 +119,170 @@ class IndexEventTailerTest {
     assertEquals(2, tailer(manager, restarted).catchUp(project));
     assertEquals(Set.of(1, 2), restarted.wrote);
     assertAtHead(manager, project);
+  }
+
+  @Test
+  void changeWithUnparseableNotesKeepsItsDocumentWhileReplayMovesOn() throws Exception {
+    var manager = sweptManager(new FileObjectStore(storagePath));
+    var repos = inSweepOrder(manager);
+    var index = new ReplayIndex(manager);
+    var clock = new AtomicLong();
+    var ready = new IndexEventReadiness(storagePath.resolve("READY"), clock::get);
+    var worker = startingTailer(manager, index.applier(), ready);
+    // This node wrote the entries, so it also reads them for the merges they made.
+    worker.mergeEvents(
+        new GerritMergeEvents(
+            new ChangeMergedReconstruction(manager, index.notes, null, null, index.passed), null));
+    TestStores.startCaughtUp(worker);
+    try {
+      ObjectId parsed = publishRef(manager, repos.first(), CHANGE_1);
+      worker.runBackgroundSweep();
+      assertEquals(parsed, index.documents.get(1));
+
+      index.unparseable =
+          republishRef(manager, repos.first(), CHANGE_1, "unparseable notes\n\nStatus: merged");
+      publishRef(manager, repos.first(), CHANGE_2);
+      publishRef(manager, repos.second(), RefNames.changeMetaRef(Change.id(3)));
+      clock.addAndGet(Duration.ofHours(1).toNanos());
+      assertEquals(-1, worker.searchGeneration());
+      worker.runBackgroundSweep();
+      assertTrue(ready.isReady());
+      assertTrue(worker.searchGeneration() >= 0);
+      assertEquals(parsed, index.documents.get(1));
+      assertEquals(Set.of(1, 2, 3), index.documents.keySet());
+      assertAtHead(manager, repos.first());
+      assertAtHead(manager, repos.second());
+      assertEquals(2, index.unparseableChanges.get(), "its document and its merge event");
+      assertTrue(worker.awaitAllIndexed(Duration.ofSeconds(5)).fresh());
+
+      ObjectId repaired = republishRef(manager, repos.first(), CHANGE_1, "repaired notes");
+      worker.runBackgroundSweep();
+      assertEquals(repaired, index.documents.get(1));
+      assertEquals(2, index.unparseableChanges.get());
+    } finally {
+      worker.stop();
+    }
+  }
+
+  @Test
+  void unreadableCatalogBindingWhileLoadingNotesLeavesTheCursorBehind() throws Exception {
+    var manager = sweptManager(new FileObjectStore(storagePath));
+    var project = inSweepOrder(manager).first();
+    var index = new ReplayIndex(manager);
+    var ready = readiness("unreadable-binding");
+    var worker = startingTailer(manager, index.applier(), ready);
+    TestStores.startCaughtUp(worker);
+    try {
+      index.bindingUnreadable = true;
+      ObjectId tip = publishRef(manager, project, CHANGE_1);
+      worker.runBackgroundSweep();
+      assertFalse(ready.isReady());
+      assertTrue(cursor(manager, project) < manager.manifestStore(project).read().getHeadSeq());
+      assertEquals(0, index.unparseableChanges.get());
+
+      index.bindingUnreadable = false;
+      worker.runBackgroundSweep();
+      assertTrue(ready.isReady());
+      assertEquals(tip, index.documents.get(1));
+      assertAtHead(manager, project);
+    } finally {
+      worker.stop();
+    }
+  }
+
+  /** Change documents by number, each holding the meta revision it was written from. */
+  private static final class ReplayIndex {
+    final WalGitRepositoryManager repositories;
+    final Map<Integer, ObjectId> documents = new ConcurrentHashMap<>();
+    final AtomicLong unparseableChanges = new AtomicLong();
+    final ThreadLocal<Change.Id> loaded = new ThreadLocal<>();
+    final ThreadLocal<ObjectId> revision = new ThreadLocal<>();
+    volatile ObjectId unparseable;
+    volatile boolean bindingUnreadable;
+
+    final ChangeNotes.Factory notes =
+        new ChangeNotes.Factory(null, null, null) {
+          @Override
+          public ChangeNotes createChecked(Project.NameKey project, Change.Id id) {
+            try (var repo = repositories.openRepository(project)) {
+              if (bindingUnreadable) {
+                // What opening the repository throws for a binding that is not a config file.
+                Catalog.parse(new ObjectLoader.SmallObject(Constants.OBJ_BLOB, new byte[] {'['}));
+              }
+              var meta = repo.exactRef(RefNames.changeMetaRef(id));
+              if (meta == null) {
+                throw new NoSuchChangeException(id);
+              }
+              return create(project, id, meta.getObjectId());
+            } catch (IOException failure) {
+              throw new StorageException(failure);
+            }
+          }
+
+          @Override
+          public ChangeNotes create(Project.NameKey project, Change.Id id, ObjectId meta) {
+            if (meta.equals(unparseable)) {
+              // As ChangeNotesCache reports a footer the parser rejects.
+              throw new StorageException(
+                  new IOException(
+                      new ExecutionException(new ChangeNotesParseException("bad footer"))));
+            }
+            loaded.set(id);
+            revision.set(meta);
+            return null;
+          }
+        };
+    final UnparseableNotes passed =
+        new UnparseableNotes(
+            new DisabledMetricMaker() {
+              @Override
+              public Counter0 newCounter(String name, Description description) {
+                return new Counter0() {
+                  @Override
+                  public void incrementBy(long value) {
+                    unparseableChanges.addAndGet(value);
+                  }
+
+                  @Override
+                  public void remove() {}
+                };
+              }
+            });
+
+    ReplayIndex(WalGitRepositoryManager repositories) {
+      this.repositories = repositories;
+    }
+
+    GerritIndexEventApplier applier() {
+      var writer =
+          new TestChangeIndexer() {
+            @Override
+            public void index(ChangeNotes ignored) {
+              documents.put(loaded.get().get(), revision.get());
+            }
+
+            @Override
+            public void delete(Change.Id id) {
+              documents.remove(id.get());
+            }
+          };
+      return new GerritIndexEventApplier(
+          repositories,
+          durableLuceneConfig(),
+          new DisabledMetricMaker(),
+          new AllUsersName("All-Users"),
+          writer,
+          null,
+          null,
+          GerritIndexEventApplierTest.proxy(ProjectCache.class, (method, args) -> null),
+          name -> {},
+          notes,
+          null,
+          TestRequestContexts.internal(),
+          null,
+          CacheBuilder.newBuilder().build(),
+          passed);
+    }
   }
 
   @Test
@@ -1135,6 +1316,18 @@ class IndexEventTailerTest {
       RefUpdate update = repository.updateRef(ref);
       update.setNewObjectId(commit);
       assertEquals(RefUpdate.Result.NEW, update.update());
+      return commit;
+    }
+  }
+
+  private static ObjectId republishRef(
+      WalGitRepositoryManager manager, Project.NameKey project, String ref, String message)
+      throws Exception {
+    try (Repository repository = manager.openRepository(project)) {
+      ObjectId commit = WalGitRepositoryManagerTest.insertCommit(repository, message);
+      RefUpdate update = repository.updateRef(ref);
+      update.setNewObjectId(commit);
+      assertEquals(RefUpdate.Result.FORCED, update.forceUpdate());
       return commit;
     }
   }

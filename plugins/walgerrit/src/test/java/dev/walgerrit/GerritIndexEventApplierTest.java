@@ -130,6 +130,7 @@ class GerritIndexEventApplierTest {
             null,
             null,
             evictions,
+            null,
             null);
     RefTransaction txn =
         RefTransaction.newBuilder()

@@ -104,6 +104,7 @@ class GerritIndexEventApplierChangesTest {
           null,
           null,
           null,
+          null,
           null);
 
   void replay(ObjectId oldMeta, ObjectId newMeta) throws Exception {

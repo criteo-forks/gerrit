@@ -604,6 +604,7 @@ class ReturningNodeTest {
                   GerritIndexEventApplierTest.proxy(
                       GroupIncludeCache.class, (method, args) -> null),
                   (group, commit) -> Optional.empty()),
+              null,
               null);
       tailer =
           new IndexEventTailer(

@@ -101,6 +101,7 @@ import com.google.gerrit.server.project.NoSuchChangeException;
 import com.google.gerrit.server.project.ProjectCache;
 import com.google.gerrit.server.project.ProjectConfig;
 import com.google.gerrit.server.project.ProjectState;
+import com.google.gerrit.server.project.SubmitRequirementEvaluationException;
 import com.google.gerrit.server.project.SubmitRequirementsAdapter;
 import com.google.gerrit.server.project.SubmitRequirementsEvaluator;
 import com.google.gerrit.server.project.SubmitRequirementsUtil;
@@ -1616,14 +1617,24 @@ public class ChangeData {
   /**
    * Returns {@code null} if {@code revertOf} is {@code null}; true if the change is a pure revert;
    * false otherwise.
+   *
+   * @throws SubmitRequirementEvaluationException if the reverted change does not exist
    */
   @Nullable
   public Boolean isPureRevert() {
-    if (change().getRevertOf() == null) {
+    Change.Id revertOf = change().getRevertOf();
+    if (revertOf == null) {
       return null;
     }
+    ChangeNotes revert = notes();
     try {
-      return pureRevert.get(notes(), Optional.empty());
+      return pureRevert.get(revert, Optional.empty());
+    } catch (NoSuchChangeException missingOriginal) {
+      // Not a StorageException, so indexing omits only this field.
+      throw new SubmitRequirementEvaluationException(
+          String.format(
+              "Change %s is a revert of change %s, which does not exist", legacyId, revertOf),
+          missingOriginal);
     } catch (IOException | BadRequestException | ResourceConflictException e) {
       throw new StorageException("could not compute pure revert", e);
     }

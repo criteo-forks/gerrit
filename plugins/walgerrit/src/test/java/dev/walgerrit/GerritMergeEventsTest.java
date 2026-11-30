@@ -70,7 +70,7 @@ class GerritMergeEventsTest {
    * same transaction moved the branch.
    */
   private final ChangeMergedReconstruction reconstruction =
-      new ChangeMergedReconstruction(null, null, null, null) {
+      new ChangeMergedReconstruction(null, null, null, null, null) {
         @Override
         List<Merge> mergesIn(Project.NameKey project, List<RefChange> transaction) {
           List<Merge> merges = new ArrayList<>();
