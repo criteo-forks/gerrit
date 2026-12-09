@@ -27,6 +27,26 @@ import {assert, fixture} from '@open-wc/testing';
 import {html} from 'lit';
 import {testResolver} from '../../../test/common-test-setup';
 import {authServiceToken} from '../../../services/gr-auth/gr-auth';
+import {
+  forgetSignOut,
+  loginUrlReturningTo,
+  rememberSignOut,
+} from '../../../utils/sign-out-util';
+
+function refuseQuery(element: GrErrorManager) {
+  element.dispatchEvent(
+    new CustomEvent('server-error', {
+      detail: {
+        response: {
+          status: 400,
+          text: () => Promise.resolve('query disabled\n'),
+        },
+      },
+      composed: true,
+      bubbles: true,
+    })
+  );
+}
 
 suite('gr-error-manager tests', () => {
   let element: GrErrorManager;
@@ -163,6 +183,19 @@ suite('gr-error-manager tests', () => {
           'Log in.'
         )
       );
+    });
+
+    test('shows a refused query to a signed-in user', async () => {
+      const redirectStub = sinon.stub(element, 'redirectToLogin');
+      const showErrorStub = sinon.stub(element, 'showErrorDialog');
+
+      refuseQuery(element);
+
+      await waitUntil(() => showErrorStub.called);
+      assert.isTrue(
+        showErrorStub.calledOnceWithExactly('Error 400: query disabled\n')
+      );
+      assert.isFalse(redirectStub.called);
     });
 
     test('show normal Error', async () => {
@@ -649,6 +682,40 @@ suite('gr-error-manager tests', () => {
       toastSpy.getCalls().forEach(call => {
         call.returnValue.remove();
       });
+    });
+
+    test('sends a signed-out user to sign in when a query is refused', async () => {
+      const redirectStub = sinon.stub(element, 'redirectToLogin');
+      const showErrorStub = sinon.stub(element, 'showErrorDialog');
+
+      refuseQuery(element);
+
+      await waitUntil(() => redirectStub.called);
+      const {pathname, search, hash} = window.location;
+      assert.isTrue(
+        redirectStub.calledOnceWithExactly(
+          loginUrlReturningTo(pathname + search + hash)
+        )
+      );
+      assert.isFalse(showErrorStub.called);
+    });
+
+    test('asks to sign in after a sign-out in this tab', async () => {
+      rememberSignOut();
+      const redirectStub = sinon.stub(element, 'redirectToLogin');
+      const showErrorStub = sinon.stub(element, 'showErrorDialog');
+
+      refuseQuery(element);
+
+      await waitUntil(() => showErrorStub.called);
+      assert.isTrue(
+        showErrorStub.calledOnceWithExactly(
+          'You are signed out. Sign in to see changes.',
+          {showSignInButton: true}
+        )
+      );
+      assert.isFalse(redirectStub.called);
+      forgetSignOut();
     });
 
     test('refresh loop continues on credential fail', async () => {

@@ -9,6 +9,9 @@ import {assert, fixture, html} from '@open-wc/testing';
 import {GrAccountDropdown} from './gr-account-dropdown';
 import {AccountInfo} from '../../../types/common';
 import {createServerInfo} from '../../../test/test-data-generators';
+import {queryAll, queryAndAssert} from '../../../test/test-utils';
+import {GrDropdown} from '../../shared/gr-dropdown/gr-dropdown';
+import {forgetSignOut, signedOutInThisTab} from '../../../utils/sign-out-util';
 
 suite('gr-account-dropdown tests', () => {
   let element: GrAccountDropdown;
@@ -101,6 +104,25 @@ suite('gr-account-dropdown tests', () => {
       url: '/switch-account/c/123',
       external: true,
     });
+  });
+
+  test('signing out is remembered until the next sign-in', async () => {
+    element.account = {name: 'John Doe'} as AccountInfo;
+    await element.updateComplete;
+    const dropdown = queryAndAssert<GrDropdown>(element, 'gr-dropdown');
+    await dropdown.updateComplete;
+    const signOut = [...queryAll<HTMLAnchorElement>(dropdown, 'a')].find(
+      a => a.pathname === '/logout'
+    )!;
+    element.addEventListener('click', e => e.preventDefault());
+
+    signOut.click();
+    assert.isTrue(signedOutInThisTab());
+
+    element.account = {name: 'John Doe', email: 'john@doe.com'} as AccountInfo;
+    await element.updateComplete;
+    assert.isFalse(signedOutInThisTab());
+    forgetSignOut();
   });
 
   test('interpolateUrl', () => {

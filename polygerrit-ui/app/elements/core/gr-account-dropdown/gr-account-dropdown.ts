@@ -10,13 +10,15 @@ import {AccountInfo, DropdownLink, ServerInfo} from '../../../types/common';
 import {fire} from '../../../utils/event-util';
 import {DropdownContent} from '../../shared/gr-dropdown/gr-dropdown';
 import {sharedStyles} from '../../../styles/shared-styles';
-import {css, html, LitElement} from 'lit';
+import {css, html, LitElement, PropertyValues} from 'lit';
 import {customElement, property, state} from 'lit/decorators.js';
 import {resolve} from '../../../models/dependency';
 import {configModelToken} from '../../../models/config/config-model';
 import {subscribe} from '../../lit/subscription-controller';
 import '@material/web/icon/icon';
 import {materialStyles} from '../../../styles/gr-material-styles';
+import {getBaseUrl} from '../../../utils/url-util';
+import {forgetSignOut, rememberSignOut} from '../../../utils/sign-out-util';
 
 const INTERPOLATE_URL_PATTERN = /\${([\w]+)}/g;
 
@@ -89,6 +91,12 @@ export class GrAccountDropdown extends LitElement {
     super.disconnectedCallback();
   }
 
+  override willUpdate(changedProperties: PropertyValues) {
+    if (changedProperties.has('account') && this.account) {
+      forgetSignOut();
+    }
+  }
+
   static override get styles() {
     return [
       materialStyles,
@@ -117,6 +125,7 @@ export class GrAccountDropdown extends LitElement {
       .items=${this.links}
       .topContent=${this.topContent}
       @tap-item-shortcuts=${this.handleShortcutsTap}
+      @click=${this.handleClick}
       .horizontalAlign=${'right'}
       .verticalOffset=${40}
     >
@@ -179,6 +188,17 @@ export class GrAccountDropdown extends LitElement {
 
   private handleShortcutsTap() {
     fire(this, 'show-keyboard-shortcuts', {});
+  }
+
+  private handleClick(e: MouseEvent) {
+    const logout = `${getBaseUrl()}/logout`;
+    const signsOut = e
+      .composedPath()
+      .some(
+        target =>
+          target instanceof HTMLAnchorElement && target.pathname === logout
+      );
+    if (signsOut) rememberSignOut();
   }
 
   private readonly handleLocationChange = () => {

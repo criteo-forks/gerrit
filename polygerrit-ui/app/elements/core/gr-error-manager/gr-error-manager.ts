@@ -19,6 +19,11 @@ import {
   ShowErrorEvent,
 } from '../../../types/events';
 import {windowLocationReload} from '../../../utils/dom-util';
+import {replace} from '../../../utils/location-util';
+import {
+  loginUrlReturningTo,
+  signedOutInThisTab,
+} from '../../../utils/sign-out-util';
 import {debounce, DelayedTask} from '../../../utils/async-util';
 import {fireIronAnnounce} from '../../../utils/event-util';
 import {html, LitElement} from 'lit';
@@ -35,6 +40,7 @@ const SIGN_IN_WIDTH_PX = 690;
 const SIGN_IN_HEIGHT_PX = 500;
 const TOO_MANY_FILES = 'too many files to find conflicts';
 const AUTHENTICATION_REQUIRED = 'Authentication required\n';
+const QUERY_DISABLED = 'query disabled';
 
 // Bigger number has higher priority
 const ErrorTypePriority = {
@@ -238,6 +244,17 @@ export class GrErrorManager extends LitElement {
           });
         } else if (response.status === 429) {
           this.showQuotaExceeded({status, statusText});
+        } else if (
+          response.status === 400 &&
+          errorText.trim() === QUERY_DISABLED
+        ) {
+          this.handleQueryDisabled({
+            status,
+            statusText,
+            errorText,
+            url,
+            trace,
+          });
         } else {
           const contentType = response.headers?.get('Content-Type') ?? '';
           if (contentType.includes('text/html')) {
@@ -292,6 +309,32 @@ export class GrErrorManager extends LitElement {
         }
       );
     });
+  }
+
+  // Signed-out users get "query disabled" when Anonymous Users have no query
+  // limit.
+  private handleQueryDisabled(msg: ErrorMsg) {
+    this.restApiService.getLoggedIn().then(isLoggedIn => {
+      if (isLoggedIn) {
+        this.showErrorDialog(constructServerErrorMsg(msg));
+      } else if (signedOutInThisTab()) {
+        this.showErrorDialog('You are signed out. Sign in to see changes.', {
+          showSignInButton: true,
+        });
+      } else {
+        const {pathname, search, hash} = window.location;
+        this.redirectToLogin(
+          loginUrlReturningTo(
+            pathname.substring(getBaseUrl().length) + search + hash
+          )
+        );
+      }
+    });
+  }
+
+  // private but used in tests
+  redirectToLogin(url: string) {
+    replace(window.location, url);
   }
 
   private showQuotaExceeded({status, statusText}: ErrorMsg) {

@@ -109,6 +109,7 @@ import {
 } from '../../../utils/async-util';
 import {Finalizable} from '../../../types/types';
 import {assign} from '../../../utils/location-util';
+import {SIGNED_OUT_HOME} from '../../../utils/sign-out-util';
 
 // TODO: Move all patterns to view model files and use the `Route` interface,
 // which will enforce using `RegExp` in its `urlPattern` property.
@@ -1022,7 +1023,7 @@ export class GrRouter implements Finalizable, NavigationService {
       if (loggedIn) {
         this.redirect('/dashboard/self');
       } else {
-        this.redirect('/q/status:open+-is:wip');
+        this.redirect(SIGNED_OUT_HOME);
       }
     });
   }
