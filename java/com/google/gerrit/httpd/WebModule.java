@@ -22,6 +22,7 @@ import com.google.gerrit.httpd.auth.container.HttpAuthModule;
 import com.google.gerrit.httpd.auth.container.HttpsClientSslCertModule;
 import com.google.gerrit.httpd.auth.ldap.LdapAuthModule;
 import com.google.gerrit.httpd.gitweb.GitwebModule;
+import com.google.gerrit.httpd.gitweb.GitwebRedirectServlet;
 import com.google.gerrit.lifecycle.LifecycleModule;
 import com.google.gerrit.server.RemotePeer;
 import com.google.gerrit.server.account.AccountAttributeLoader;
@@ -64,6 +65,8 @@ public class WebModule extends LifecycleModule {
 
     if (gitwebCgiConfig.getGitwebCgi() != null) {
       install(new GitwebModule());
+    } else {
+      install(GitwebRedirectServlet.module());
     }
 
     install(new AsyncReceiveCommitsModule());

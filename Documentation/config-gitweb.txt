@@ -291,6 +291,18 @@ with custom patterns for example:
   git config -f $site_path/etc/gerrit.config gitweb.tag ${project}/src/tag/${tag}
 ----
 
+=== Old gitweb links without gitweb
+
+When Gerrit does not run gitweb itself, `/gitweb?...` and
+`/a/gitweb?...` links answer `302` to the matching page of the gitiles
+plugin: summary, tree, blob, commit, commitdiff, log, shortlog,
+history, and links with no action such as Gerrit's own file links.
+Links gitiles cannot show the same way, such as `blob_plain`, a blob
+or tree given only by its id, combined diffs (`hp=--cc`), `snapshot`,
+`search` and `blobdiff`, answer `410` with a link to the nearest
+gitiles page. No repository is read; gitiles checks access to the
+target.
+
 === SEE ALSO
 
 * link:config-gerrit.html#gitweb[Section gitweb]
