@@ -600,7 +600,12 @@ Base64 encoding of at least 16 random bytes that sign stateless session
 cookies. Every node must use the same key; keep it in `secure.config`.
 Changing the key signs every user out.
 +
-Only used when link:#auth.statelessSessions[auth.statelessSessions] is true.
+With `auth.type = OAUTH`, Gerrit also uses this key to sign a separate
+cookie for each pending login, even with cached web sessions. Any node
+with the same key can handle the callback. Without a signing key the
+callback must reach the servlet session that started the login.
+Pending logins expire after ten minutes.
+
 [[auth.externalIdsRefExpiry]]auth.externalIdsRefExpiry::
 +
 Define TTL value for memoizing the refs/meta/external-ids sha1 rather than opening
