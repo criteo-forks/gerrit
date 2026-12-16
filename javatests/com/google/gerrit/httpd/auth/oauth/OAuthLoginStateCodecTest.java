@@ -18,6 +18,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static org.junit.Assert.assertThrows;
 
+import com.google.gerrit.entities.Account;
 import com.google.gerrit.httpd.auth.oauth.OAuthLoginStateCodec.State;
 import java.util.Arrays;
 import java.util.Base64;
@@ -30,22 +31,40 @@ public class OAuthLoginStateCodecTest {
   private final OAuthLoginStateCodec codec = new OAuthLoginStateCodec(KEY);
 
   @Test
+  public void singleCookieSsoUsesVersionOne() {
+    State login = new State("st", "/login/dashboard", "verifier", null, null, NOW + 60_000);
+    String encoded =
+        "AQAAAYvP5lJgAnN0EC9sb2dpbi9kYXNoYm9hcmQIdmVyaWZpZXIAv7v7dkHOwIp4kq1qU6hIJx5fs5FUe86aiPpQHGaO2ps";
+    assertThat(codec.encode(login)).isEqualTo(encoded);
+    assertThat(codec.decode(encoded, NOW)).isEqualTo(login);
+  }
+
+  @Test
+  public void rejectsVersionOneLinkWithoutAccount() {
+    String encoded =
+        "AQAAAYvP5lJgAnN0EC9sb2dpbi9kYXNoYm9hcmQIdmVyaWZpZXIBE250bGX2SSwmK5W8U18SHaSN6V7pxDwIfIpKpa-_Mos";
+    assertThat(codec.decode(encoded, NOW)).isNull();
+  }
+
+  @Test
   public void roundTrip() {
-    State s = new State("st", "/login/dashboard", "verifier", true, NOW + 60_000);
+    State s =
+        new State(
+            "st", "/login/dashboard", "verifier", "example_oidc", Account.id(123), NOW + 60_000);
 
     assertThat(codec.decode(codec.encode(s), NOW)).isEqualTo(s);
   }
 
   @Test
   public void roundTripWithoutOptionalFields() {
-    State s = new State("st", null, null, false, NOW + 60_000);
+    State s = new State("st", null, null, null, null, NOW + 60_000);
 
     assertThat(codec.decode(codec.encode(s), NOW)).isEqualTo(s);
   }
 
   @Test
   public void rejectsExpiredState() {
-    String token = codec.encode(new State("st", "/login", null, false, NOW));
+    String token = codec.encode(new State("st", "/login", null, null, null, NOW));
 
     assertThat(codec.decode(token, NOW)).isNull();
     assertThat(codec.decode(token, NOW - 1)).isNotNull();
@@ -55,7 +74,7 @@ public class OAuthLoginStateCodecTest {
   public void rejectsValueSignedWithAnotherKey() {
     OAuthLoginStateCodec other =
         new OAuthLoginStateCodec("fedcba9876543210fedcba9876543210".getBytes(UTF_8));
-    String token = other.encode(new State("st", "/login", null, false, NOW + 60_000));
+    String token = other.encode(new State("st", "/login", null, null, null, NOW + 60_000));
 
     assertThat(codec.decode(token, NOW)).isNull();
   }
@@ -64,7 +83,7 @@ public class OAuthLoginStateCodecTest {
   public void rejectsTamperedValue() {
     byte[] bytes =
         Base64.getUrlDecoder()
-            .decode(codec.encode(new State("st", "/login", null, false, NOW + 60_000)));
+            .decode(codec.encode(new State("st", "/login", null, null, null, NOW + 60_000)));
     bytes[3] ^= 1;
     String tampered = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
 

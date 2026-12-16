@@ -24,6 +24,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 
 import com.google.common.base.Strings;
 import com.google.gerrit.common.Nullable;
+import com.google.gerrit.entities.Account;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -34,25 +35,10 @@ import java.util.Base64;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 
-/**
- * Turns the part of an OAuth login that must survive the round trip to the provider into a
- * self-contained cookie value and back.
- *
- * <p>Between the redirect to the provider and its callback, Gerrit needs the {@code state} it sent,
- * the page to return to, the PKCE code verifier and whether the login links an identity to the
- * current account. Kept in the servlet session they tie the callback to the node that started the
- * login; carried in this cookie, signed with the web-session signing key, any node holding the key
- * can finish it.
- *
- * <p>The value is the serialized state followed by an HMAC-SHA256, base64url encoded. The MAC also
- * covers a purpose label, so a login-state value can never pass for a session cookie signed with
- * the same key, or the reverse.
- */
+/** Login state signed with a purpose distinct from web-session tokens using the same key. */
 final class OAuthLoginStateCodec {
-  /** Name of the cookie that carries the login state. */
-  static final String COOKIE = "GerritOAuthLogin";
-
-  private static final int VERSION = 1;
+  private static final int SSO = 1;
+  private static final int WITH_PROVIDER_OR_ACCOUNT = 2;
   private static final String MAC_ALGORITHM = "HmacSHA256";
   private static final int MAC_LENGTH = 32;
   private static final byte[] PURPOSE = "gerrit-oauth-login-state\0".getBytes(UTF_8);
@@ -62,8 +48,13 @@ final class OAuthLoginStateCodec {
       String state,
       @Nullable String redirectToken,
       @Nullable String codeVerifier,
-      boolean linkMode,
-      long expiresAtMillis) {}
+      @Nullable String providerId,
+      @Nullable Account.Id linkAccount,
+      long expiresAtMillis) {
+    boolean simpleSso() {
+      return providerId == null && linkAccount == null;
+    }
+  }
 
   private final byte[] key;
 
@@ -77,12 +68,17 @@ final class OAuthLoginStateCodec {
   String encode(State s) {
     ByteArrayOutputStream buf = new ByteArrayOutputStream(160);
     try {
-      writeVarInt32(buf, VERSION);
+      writeVarInt32(buf, s.simpleSso() ? SSO : WITH_PROVIDER_OR_ACCOUNT);
       writeFixInt64(buf, s.expiresAtMillis());
       writeString(buf, s.state());
       writeString(buf, s.redirectToken());
       writeString(buf, s.codeVerifier());
-      writeVarInt32(buf, s.linkMode() ? 1 : 0);
+      if (s.simpleSso()) {
+        writeVarInt32(buf, 0); // Version 1 link flag.
+      } else {
+        writeString(buf, s.providerId());
+        writeVarInt32(buf, s.linkAccount() == null ? 0 : s.linkAccount().get());
+      }
     } catch (IOException impossible) {
       throw new IllegalStateException(impossible);
     }
@@ -117,18 +113,30 @@ final class OAuthLoginStateCodec {
       return null;
     }
     try (ByteArrayInputStream in = new ByteArrayInputStream(payload)) {
-      if (readVarInt32(in) != VERSION) {
+      int version = readVarInt32(in);
+      if (version != SSO && version != WITH_PROVIDER_OR_ACCOUNT) {
         return null;
       }
       long expiresAt = readFixInt64(in);
       String state = readString(in);
       String redirectToken = readString(in);
       String codeVerifier = readString(in);
-      boolean linkMode = readVarInt32(in) != 0;
-      if (state == null || expiresAt <= nowMillis) {
+      String providerId = version == SSO ? null : readString(in);
+      int account = readVarInt32(in);
+      // A version 1 link has no initiating account to check.
+      if ((version == SSO && account != 0)
+          || Strings.isNullOrEmpty(state)
+          || expiresAt <= nowMillis
+          || in.available() != 0) {
         return null;
       }
-      return new State(state, redirectToken, codeVerifier, linkMode, expiresAt);
+      return new State(
+          state,
+          redirectToken,
+          codeVerifier,
+          providerId,
+          account == 0 ? null : Account.id(account),
+          expiresAt);
     } catch (IOException | RuntimeException malformed) {
       return null;
     }

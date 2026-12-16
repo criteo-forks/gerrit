@@ -84,33 +84,29 @@ class OAuthWebFilter implements Filter {
     HttpServletResponse httpResponse = (HttpServletResponse) response;
 
     OAuthSession oauthSession = oauthSessionProvider.get();
-    if (request.getParameter("link") != null) {
-      oauthSession.setLinkMode(true);
-      oauthSession.setServiceProvider(null);
+    if (!isGerritLogin(httpRequest)) {
+      oauthSession.finish(httpRequest, httpResponse, this::findService);
+      return;
     }
 
-    String provider = httpRequest.getParameter("provider");
-    OAuthServiceProvider service =
-        ssoProvider == null ? oauthSession.getServiceProvider() : ssoProvider;
-
-    if (isGerritLogin(httpRequest) || oauthSession.isOAuthFinal(httpRequest)) {
-      if (service == null && Strings.isNullOrEmpty(provider)) {
-        selectProvider(httpRequest, httpResponse, null);
-        return;
-      }
-      if (service == null) {
-        service = findService(provider);
-      }
-      oauthSession.setServiceProvider(service);
-
-      @SuppressWarnings("unused")
-      var unused = oauthSession.login(httpRequest, httpResponse, service);
-    } else {
-      chain.doFilter(httpRequest, response);
+    String providerId = ssoProvider == null ? request.getParameter("provider") : null;
+    if (ssoProvider == null && Strings.isNullOrEmpty(providerId)) {
+      selectProvider(httpRequest, httpResponse, null);
+      return;
     }
+    OAuthServiceProvider service = findService(providerId);
+    if (service == null) {
+      OAuthSession.failure(httpResponse, HttpServletResponse.SC_BAD_REQUEST);
+      return;
+    }
+    oauthSession.start(httpRequest, httpResponse, service, providerId);
   }
 
-  private OAuthServiceProvider findService(String providerId) throws ServletException {
+  @Nullable
+  private OAuthServiceProvider findService(@Nullable String providerId) {
+    if (providerId == null) {
+      return ssoProvider;
+    }
     Set<String> plugins = oauthServiceProviders.plugins();
     for (String pluginName : plugins) {
       Map<String, Provider<OAuthServiceProvider>> m = oauthServiceProviders.byPlugin(pluginName);
@@ -120,7 +116,7 @@ class OAuthWebFilter implements Filter {
         }
       }
     }
-    throw new ServletException("No provider found for: " + providerId);
+    return null;
   }
 
   private void selectProvider(
@@ -148,18 +144,25 @@ class OAuthWebFilter implements Filter {
     for (String pluginName : plugins) {
       Map<String, Provider<OAuthServiceProvider>> m = oauthServiceProviders.byPlugin(pluginName);
       for (Map.Entry<String, Provider<OAuthServiceProvider>> e : m.entrySet()) {
-        addProvider(providers, pluginName, e.getKey(), e.getValue().get().getName());
+        addProvider(
+            providers,
+            pluginName,
+            e.getKey(),
+            e.getValue().get().getName(),
+            req.getParameter("link") != null);
       }
     }
 
     sendHtml(res, doc);
   }
 
-  private static void addProvider(Element form, String pluginName, String id, String serviceName) {
+  private static void addProvider(
+      Element form, String pluginName, String id, String serviceName, boolean link) {
     Element div = form.getOwnerDocument().createElement("div");
     div.setAttribute("id", id);
     Element hyperlink = form.getOwnerDocument().createElement("a");
-    hyperlink.setAttribute("href", String.format("?provider=%s_%s", pluginName, id));
+    hyperlink.setAttribute(
+        "href", String.format("?provider=%s_%s", pluginName, id) + (link ? "&link" : ""));
     hyperlink.setTextContent(serviceName + " (" + pluginName + " plugin)");
     div.appendChild(hyperlink);
     form.appendChild(div);
@@ -191,6 +194,6 @@ class OAuthWebFilter implements Filter {
   }
 
   private static boolean isGerritLogin(HttpServletRequest request) {
-    return request.getRequestURI().contains(GERRIT_LOGIN);
+    return request.getRequestURI().startsWith(request.getContextPath() + GERRIT_LOGIN);
   }
 }

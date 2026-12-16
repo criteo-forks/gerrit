@@ -47,9 +47,12 @@ class OAuthLogoutServlet extends HttpLogoutServlet {
 
   @Override
   protected void doLogout(HttpServletRequest req, HttpServletResponse rsp) throws IOException {
-    super.doLogout(req, rsp);
-    if (req.getSession(false) != null) {
-      oauthSession.get().logout();
+    try {
+      if (req.getSession(false) != null) {
+        oauthSession.get().logout();
+      }
+    } finally {
+      super.doLogout(req, rsp);
     }
   }
 }
