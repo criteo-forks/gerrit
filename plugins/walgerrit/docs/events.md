@@ -39,6 +39,8 @@ this node made and whose change-merged event it has not seen in the log:
   time of the submit approval, and the revision the same transaction gave the destination branch,
   which is the `newRev` of the event. The record is written in the same replacement of the cursor
   file that moves the cursor past the transaction.
+- A fetched merge is not recorded: the reflog of the change's meta ref has at least one entry for
+  the merge's meta revision, and each starts with `fetch: `.
 - When replay passes a journal entry with a change-merged event of that change, patch set, commit
   and revision, the record is removed.
 - A record whose transaction was written by a process that has ended is due once replay has
@@ -78,6 +80,9 @@ What this gives, and what it does not:
   and hashtags, when the event is fired, as it does for every event, and the stream event's
   `eventCreatedOn` is the time it is fired again, not the time of the merge. No event is fired for a change that has been deleted, is not merged any
   more, was merged again as something else, or whose NoteDb history no longer holds the merge.
+- **Fetched merges owe nothing.** A record of one is dropped when it falls due. A merge with no
+  reflog entry, or with any entry that is not a fetch, is treated as made here: a duplicate event
+  does less harm than a lost one.
 - **Only this event.** The ref-updated events of the submit, its e-mail and the other work Gerrit
   does after a submit committed are not made up for.
 - **A process that keeps running is left alone.** Its merges are recorded too, but it fires its own

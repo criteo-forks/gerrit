@@ -43,6 +43,8 @@ import java.util.Objects;
 import java.util.Optional;
 import org.eclipse.jgit.errors.MissingObjectException;
 import org.eclipse.jgit.lib.ObjectId;
+import org.eclipse.jgit.lib.ReflogEntry;
+import org.eclipse.jgit.lib.ReflogReader;
 import org.eclipse.jgit.lib.Repository;
 import org.eclipse.jgit.revwalk.RevCommit;
 import org.eclipse.jgit.revwalk.RevWalk;
@@ -92,7 +94,8 @@ class ChangeMergedReconstruction {
     FIRED,
     /**
      * The change does not exist any more, or is not what the merge left: its history was replaced
-     * by one that does not hold the merge, or it was merged again as something else.
+     * by one that does not hold the merge, it was merged again as something else, or the merge was
+     * fetched.
      */
     GONE,
     /** Not {@linkplain Merge#bySubmit() by a submit}: the event cannot be rebuilt. */
@@ -139,7 +142,8 @@ class ChangeMergedReconstruction {
           repository = repositories.openRepository(project);
         }
         // Most updates of a change are comments and votes; only a few of their commits are read.
-        if (setsStatusMerged(repository, update)) {
+        if (setsStatusMerged(repository, update)
+            && !fetched(repository, update.name(), update.newId())) {
           try {
             merge(project, id, update, transaction).ifPresent(merges::add);
           } catch (StorageException failure) {
@@ -168,6 +172,24 @@ class ChangeMergedReconstruction {
       return null;
     }
     return ChangeRefIds.fromRef(update.name());
+  }
+
+  /**
+   * Whether the reflog of {@code metaRef} says that only fetches moved it to {@code revision}.
+   * Without an entry the answer is no: a duplicate event does less harm than a lost one.
+   */
+  static boolean fetched(Repository repository, String metaRef, ObjectId revision)
+      throws IOException {
+    ReflogReader reflog = repository.getRefDatabase().getReflogReader(metaRef);
+    if (reflog == null) {
+      return false;
+    }
+    List<ReflogEntry> writes =
+        reflog.getReverseEntries().stream()
+            .filter(entry -> entry.getNewId().equals(revision))
+            .toList();
+    return !writes.isEmpty()
+        && writes.stream().allMatch(entry -> entry.getComment().startsWith("fetch: "));
   }
 
   /** Whether a NoteDb commit that {@code update} added sets the change's status to merged. */
@@ -244,6 +266,13 @@ class ChangeMergedReconstruction {
    * each of them took it.
    */
   Fired fire(Project.NameKey project, Merge merge) {
+    try (Repository repository = repositories.openRepository(project)) {
+      if (fetched(repository, RefNames.changeMetaRef(merge.change()), merge.metaRevision())) {
+        return Fired.GONE;
+      }
+    } catch (IOException unreadable) {
+      throw new UncheckedIOException(unreadable);
+    }
     if (!merge.bySubmit()) {
       return Fired.NOT_BY_SUBMIT;
     }

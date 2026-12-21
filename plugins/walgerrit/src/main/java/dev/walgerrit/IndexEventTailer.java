@@ -1805,7 +1805,7 @@ final class IndexEventTailer implements LifecycleListener {
             logger.info(
                 "WalGerrit owes no change-merged event for change {} of {} any more: the change"
                     + " or its project is gone, or the change's history no longer holds the merge"
-                    + " at sequence {}",
+                    + " at sequence {}, or the merge was fetched, not made here",
                 merge.getChange(),
                 name,
                 merge.getSequence());
