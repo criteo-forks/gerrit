@@ -417,6 +417,9 @@ public class GerritGlobalModule extends FactoryModule {
     DynamicSet.setOf(binder(), UsageDataPublishedListener.class);
     DynamicSet.bind(binder(), GitBatchRefUpdateListener.class)
         .to(ReindexChangesAfterRefUpdate.class);
+    OptionalBinder.newOptionalBinder(binder(), ReindexChangesAfterRefUpdate.REPLAYED_KEY)
+        .setDefault()
+        .toInstance(false);
     DynamicSet.bind(binder(), GitReferenceUpdatedListener.class)
         .to(ProjectConfigEntry.UpdateChecker.class);
     DynamicSet.setOf(binder(), EventListener.class);

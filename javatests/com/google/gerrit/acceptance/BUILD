@@ -9,7 +9,7 @@ config_setting(
 
 junit_tests(
     name = "acceptance_framework_tests",
-    srcs = glob(["**/*.java"], exclude = ["WalGerritChangeKeyRaceIT.java"]),
+    srcs = glob(["**/*.java"], exclude = ["WalGerrit*IT.java"]),
     deps = [
         "//java/com/google/gerrit/acceptance:lib",
         "//java/com/google/gerrit/acceptance/testsuite/group",
@@ -23,8 +23,8 @@ junit_tests(
 )
 
 # The local-backend acceptance runner supplies the Maven-built storage library.
-acceptance_tests(
-    srcs = ["WalGerritChangeKeyRaceIT.java"],
-    group = "WalGerritChangeKeyRaceIT",
+[acceptance_tests(
+    srcs = [src],
+    group = src[:-len(".java")],
     labels = ["manual"],
-)
+) for src in glob(["WalGerrit*IT.java"])]

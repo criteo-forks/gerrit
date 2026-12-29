@@ -21,7 +21,9 @@ import com.google.gerrit.extensions.events.ProjectIndexedListener;
 import com.google.gerrit.extensions.registration.DynamicSet;
 import com.google.gerrit.lifecycle.LifecycleModule;
 import com.google.gerrit.server.events.EventListener;
+import com.google.inject.Inject;
 import com.google.inject.Key;
+import com.google.inject.Provider;
 import com.google.inject.TypeLiteral;
 import com.google.inject.multibindings.OptionalBinder;
 import com.google.inject.name.Names;
@@ -70,6 +72,14 @@ public final class WalGitIndexModule extends LifecycleModule {
   static final Key<LongSupplier> CANDIDATE_GENERATION =
       Key.get(LongSupplier.class, Names.named("changeIndexCandidateGeneration"));
 
+  /**
+   * Whether replay reindexes the open changes of a moved branch or project configuration. The name
+   * and type mirror {@code com.google.gerrit.server.index.change.ReindexChangesAfterRefUpdate} in
+   * the WalGerrit fork of Gerrit.
+   */
+  static final Key<Boolean> BRANCH_UPDATES_REPLAYED =
+      Key.get(Boolean.class, Names.named("branchUpdatesReplayedIntoIndex"));
+
   @Override
   protected void configure() {
     // First: a Gerrit build that never calls the barrier or the gate is not worth a startup sweep.
@@ -88,6 +98,9 @@ public final class WalGitIndexModule extends LifecycleModule {
     OptionalBinder.newOptionalBinder(binder(), CANDIDATE_GENERATION)
         .setBinding()
         .to(IndexCandidates.class);
+    OptionalBinder.newOptionalBinder(binder(), BRANCH_UPDATES_REPLAYED)
+        .setBinding()
+        .toProvider(BranchUpdatesReplayed.class);
     OptionalBinder.newOptionalBinder(binder(), SERVING_GATE).setBinding().to(StartupGate.class);
     OptionalBinder.newOptionalBinder(binder(), WRITE_FORWARDING_NODE)
         .setBinding()
@@ -113,5 +126,19 @@ public final class WalGitIndexModule extends LifecycleModule {
     listener().to(OwedEventDelivery.class);
     // The journaled events as a log per repository, for plugins that forward them elsewhere.
     bind(EventLog.class).to(WalEventLog.class);
+  }
+
+  private static final class BranchUpdatesReplayed implements Provider<Boolean> {
+    private final IndexEventTailer tailer;
+
+    @Inject
+    BranchUpdatesReplayed(IndexEventTailer tailer) {
+      this.tailer = tailer;
+    }
+
+    @Override
+    public Boolean get() {
+      return tailer.tailing();
+    }
   }
 }

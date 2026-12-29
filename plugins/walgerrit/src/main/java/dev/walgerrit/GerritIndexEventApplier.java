@@ -147,14 +147,15 @@ final class GerritIndexEventApplier
 
   @Override
   public void apply(Project.NameKey project, RefTransaction transaction) {
-    applyReporting(project, transaction);
+    applyReporting(project, transaction, Set.of());
   }
 
   @Override
-  public Applied applyReporting(Project.NameKey project, RefTransaction transaction) {
+  public Applied applyReporting(
+      Project.NameKey project, RefTransaction transaction, Set<Integer> alreadyReindexed) {
     try (ManualRequestContext ignored = requestContext.open();
         EventReplay.Scope replaying = EventReplay.enter()) {
-      return applyInContext(project, transaction);
+      return applyInContext(project, transaction, alreadyReindexed);
     }
   }
 
@@ -259,7 +260,8 @@ final class GerritIndexEventApplier
     return ids;
   }
 
-  Applied applyInContext(Project.NameKey project, RefTransaction transaction) {
+  Applied applyInContext(
+      Project.NameKey project, RefTransaction transaction, Set<Integer> alreadyReindexed) {
     Set<Integer> indexed = new LinkedHashSet<>();
     Set<Integer> unindexed = new LinkedHashSet<>();
     Set<Change.Id> projectChanges = new LinkedHashSet<>();
@@ -339,20 +341,22 @@ final class GerritIndexEventApplier
           objectIdOrNull(group.getValue().getNewObjectId()));
     }
 
-    Set<Change.Id> alreadyIndexed = projectChanges;
-    for (BranchNameKey branch : branches) {
-      for (ChangeData change : changeQuery.get().byBranchNew(branch)) {
-        if (!alreadyIndexed.contains(change.getId())
+    if (projectConfigChanged) {
+      // Documents that the replay wrote before this entry used the old configuration.
+      for (ChangeData change : changeQuery.get().byProjectOpen(project)) {
+        if (indexed.add(change.getId().get())
             && indexOrDelete(change.project(), change.getId())) {
-          changedDocuments.increment("branch_tip");
+          changedDocuments.increment("project_config");
         }
       }
     }
-    if (projectConfigChanged) {
-      for (ChangeData change : changeQuery.get().byProjectOpen(project)) {
-        if (!alreadyIndexed.contains(change.getId())
+    for (BranchNameKey branch : branches) {
+      for (ChangeData change : changeQuery.get().byBranchNew(branch)) {
+        int number = change.getId().get();
+        if (!alreadyReindexed.contains(number)
+            && indexed.add(number)
             && indexOrDelete(change.project(), change.getId())) {
-          changedDocuments.increment("project_config");
+          changedDocuments.increment("branch_tip");
         }
       }
     }

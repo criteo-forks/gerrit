@@ -36,7 +36,10 @@ import com.google.gerrit.server.util.ManualRequestContext;
 import com.google.gerrit.server.util.OneOffRequestContext;
 import com.google.gerrit.server.util.RequestContext;
 import com.google.inject.Inject;
+import com.google.inject.Key;
 import com.google.inject.Provider;
+import com.google.inject.name.Named;
+import com.google.inject.name.Names;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Future;
@@ -48,9 +51,15 @@ import org.eclipse.jgit.lib.Config;
  *
  * <p>Reindexes any open changes that has a destination branch that was updated to ensure that
  * 'mergeable' is still current.
+ *
+ * <p>A storage backend that replays its own log into the index binds {@link #REPLAYED_KEY} to true
+ * to skip branch and {@code refs/meta/config} updates here.
  */
 public class ReindexChangesAfterRefUpdate implements GitBatchRefUpdateListener {
   private static final FluentLogger logger = FluentLogger.forEnclosingClass();
+  private static final String REPLAYED = "branchUpdatesReplayedIntoIndex";
+
+  public static final Key<Boolean> REPLAYED_KEY = Key.get(Boolean.class, Names.named(REPLAYED));
 
   private final OneOffRequestContext requestContext;
   private final Provider<InternalChangeQuery> queryProvider;
@@ -59,6 +68,7 @@ public class ReindexChangesAfterRefUpdate implements GitBatchRefUpdateListener {
   private final AllUsersName allUsersName;
   private final ListeningExecutorService executor;
   private final boolean enabled;
+  private final boolean replayed;
 
   @Inject
   ReindexChangesAfterRefUpdate(
@@ -68,7 +78,8 @@ public class ReindexChangesAfterRefUpdate implements GitBatchRefUpdateListener {
       ChangeIndexer.Factory changeIndexerFactory,
       ChangeIndexCollection changeIndexes,
       AllUsersName allUsersName,
-      @IndexExecutor(QueueType.BATCH) ListeningExecutorService executor) {
+      @IndexExecutor(QueueType.BATCH) ListeningExecutorService executor,
+      @Named(REPLAYED) boolean replayed) {
     this.requestContext = requestContext;
     this.queryProvider = queryProvider;
     this.changeIndexerFactory = changeIndexerFactory;
@@ -76,6 +87,7 @@ public class ReindexChangesAfterRefUpdate implements GitBatchRefUpdateListener {
     this.allUsersName = allUsersName;
     this.executor = executor;
     this.enabled = MergeabilityComputationBehavior.fromConfig(cfg).includeInIndex();
+    this.replayed = replayed;
   }
 
   @Override
@@ -91,6 +103,9 @@ public class ReindexChangesAfterRefUpdate implements GitBatchRefUpdateListener {
 
     for (UpdatedRef ref : event.getUpdatedRefs()) {
       if (!enabled
+          || (replayed
+              && (ref.getRefName().startsWith(RefNames.REFS_HEADS)
+                  || ref.getRefName().equals(RefNames.REFS_CONFIG)))
           || ref.getRefName().startsWith(RefNames.REFS_CHANGES)
           || ref.getRefName().startsWith(RefNames.REFS_DRAFT_COMMENTS)
           || ref.getRefName().startsWith(RefNames.REFS_USERS)) {

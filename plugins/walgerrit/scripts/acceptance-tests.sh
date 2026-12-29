@@ -33,6 +33,7 @@ targets=("$@")
 if [[ ${#targets[@]} -eq 0 ]]; then
   targets=(
     "//javatests/com/google/gerrit/acceptance/..."
+    "//javatests/com/google/gerrit/acceptance:WalGerritBranchReplayIT"
     "//javatests/com/google/gerrit/acceptance:WalGerritChangeKeyRaceIT"
   )
 fi

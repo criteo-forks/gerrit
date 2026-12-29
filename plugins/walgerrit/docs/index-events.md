@@ -434,7 +434,14 @@ Stock Gerrit defaults to omitting mergeability from the index. With that setting
 move alone does no change-document work. Both Gerrit configurations that index mergeability
 still reindex open reviews on the destination branch. Enable `walgerrit.reindexOnBranchUpdate`
 if a site extension indexes fields that depend on the destination tip. Project-config, account,
-group and explicit change updates keep their own invalidations. The counter
+group and explicit change updates keep their own invalidations.
+
+A replay reads the repository at or past every entry it applies, so branch moves reindex each
+open review at most once per replay. A project-config update still reindexes open reviews indexed
+earlier in the pass. When the tailer is enabled, `ReindexChangesAfterRefUpdate` leaves branch and
+project-config updates to replay.
+
+The counter
 `walgerrit/index_events/change_documents` counts document replacements or removals by reason
 (`metadata`, `metadata_batch`, `branch_tip` and `project_config`). Retries count the work
 again. A change passed with unparseable notes is counted by

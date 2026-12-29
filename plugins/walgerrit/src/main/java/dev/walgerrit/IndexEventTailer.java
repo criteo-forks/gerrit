@@ -1375,7 +1375,7 @@ final class IndexEventTailer implements LifecycleListener {
                   + " has no ref transaction payload");
         }
         try (EventReplay.Scope applying = repositories.applyingReplay(id)) {
-          effects = applier.applyReporting(project, entry.getRefTransaction());
+          effects = applier.applyReporting(project, entry.getRefTransaction(), reindexedByRefs);
         }
         applied++;
       }

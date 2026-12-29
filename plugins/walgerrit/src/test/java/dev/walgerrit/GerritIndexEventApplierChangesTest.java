@@ -118,10 +118,10 @@ class GerritIndexEventApplierChangesTest {
             .build();
     var method =
         GerritIndexEventApplier.class.getDeclaredMethod(
-            "applyInContext", Project.NameKey.class, RefTransaction.class);
+            "applyInContext", Project.NameKey.class, RefTransaction.class, Set.class);
     method.setAccessible(true);
     try {
-      method.invoke(applier, PROJECT, transaction);
+      method.invoke(applier, PROJECT, transaction, Set.of());
     } catch (InvocationTargetException e) {
       if (e.getCause() instanceof Exception failure) {
         throw failure;
@@ -143,7 +143,8 @@ class GerritIndexEventApplierChangesTest {
             RefTransaction.newBuilder()
                 .addUpdates(update.setName("refs/heads/main"))
                 .addUpdates(update.setName(RefNames.changeMetaRef(CHANGE)))
-                .build());
+                .build(),
+            Set.of());
     assertEquals(Set.of(CHANGE.get()), effects.indexed());
     assertEquals(Set.of(CHANGE), documents);
   }
@@ -162,7 +163,8 @@ class GerritIndexEventApplierChangesTest {
                 .addUpdates(update.setName("refs/changes/48/2147483648/meta"))
                 .addUpdates(update.setName("refs/changes/01/1/2147483648"))
                 .addUpdates(update.setName(RefNames.changeMetaRef(CHANGE)))
-                .build());
+                .build(),
+            Set.of());
     assertEquals(Set.of(CHANGE.get()), effects.indexed());
     assertEquals(Set.of(CHANGE), documents);
   }

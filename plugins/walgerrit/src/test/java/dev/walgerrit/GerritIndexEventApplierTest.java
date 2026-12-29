@@ -38,6 +38,7 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.eclipse.jgit.lib.Config;
 import org.eclipse.jgit.lib.ObjectId;
@@ -142,10 +143,10 @@ class GerritIndexEventApplierTest {
             .build();
     var method =
         GerritIndexEventApplier.class.getDeclaredMethod(
-            "applyInContext", Project.NameKey.class, RefTransaction.class);
+            "applyInContext", Project.NameKey.class, RefTransaction.class, Set.class);
     method.setAccessible(true);
     try {
-      method.invoke(applier, Project.nameKey("All-Users"), txn);
+      method.invoke(applier, Project.nameKey("All-Users"), txn, Set.of());
     } catch (InvocationTargetException e) {
       if (e.getCause() instanceof Exception failure) {
         throw failure;

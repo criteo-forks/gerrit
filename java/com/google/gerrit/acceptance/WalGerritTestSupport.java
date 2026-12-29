@@ -35,7 +35,8 @@ import org.eclipse.jgit.lib.Config;
  * in-memory manager. The library is loaded from the jar at runtime so the acceptance framework
  * needs no build dependency on it. {@code GERRIT_WALGERRIT_STORAGE} optionally names a directory,
  * for example a tmpfs, that holds the repositories instead of the test site. The index-event tailer
- * stays off: a single node indexes its own writes. Tests annotated {@code @UseLocalDisk} keep
+ * stays off unless a test sets {@code walgerrit.indexTailerEnabled}: a single node indexes its own
+ * writes. Tests annotated {@code @UseLocalDisk} keep
  * running on the filesystem backend they ask for.
  */
 final class WalGerritTestSupport {
@@ -104,7 +105,9 @@ final class WalGerritTestSupport {
         null,
         "indexCursorPath",
         storage.resolveSibling(storage.getFileName() + "-cursors").toString());
-    cfg.setBoolean("walgerrit", null, "indexTailerEnabled", false);
+    if (cfg.getString("walgerrit", null, "indexTailerEnabled") == null) {
+      cfg.setBoolean("walgerrit", null, "indexTailerEnabled", false);
+    }
     if ("aggressive".equals(System.getenv(COMPACTION_ENV))) {
       // Every repository is compacted a few writes after it is touched, on the server's own
       // compaction thread, so reads and writes throughout the suite race real compactions.

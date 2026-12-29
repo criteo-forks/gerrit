@@ -683,12 +683,13 @@ class ReturningNodeTest {
     return new IndexEventApplier() {
       @Override
       public void apply(Project.NameKey project, RefTransaction transaction) {
-        applier.applyInContext(project, transaction);
+        applier.applyInContext(project, transaction, Set.of());
       }
 
       @Override
-      public Applied applyReporting(Project.NameKey project, RefTransaction transaction) {
-        return applier.applyInContext(project, transaction);
+      public Applied applyReporting(
+          Project.NameKey project, RefTransaction transaction, Set<Integer> alreadyReindexed) {
+        return applier.applyInContext(project, transaction, alreadyReindexed);
       }
 
       @Override

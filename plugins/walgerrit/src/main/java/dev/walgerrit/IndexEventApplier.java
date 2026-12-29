@@ -33,9 +33,9 @@ interface IndexEventApplier {
   void apply(Project.NameKey project, RefTransaction transaction);
 
   /**
-   * What applying a transaction did about the changes it names: those of its own repository that
-   * were indexed as the repository holds them or removed from the index, and those of other
-   * repositories that this node's change index does not hold.
+   * What applying a transaction did: the changes of its own repository that were indexed as the
+   * repository holds them or removed from the index, and the changes it names of other repositories
+   * that this node's change index does not hold.
    */
   record Applied(Set<Integer> indexed, Set<Integer> unindexed) {}
 
@@ -45,8 +45,12 @@ interface IndexEventApplier {
    * order, and the change may be deleted. Such a change is not a failure: the replay of its own
    * repository indexes it with its stars and drafts as they are then. An applier that cannot tell
    * reports none.
+   *
+   * @param alreadyReindexed changes the same replay already indexed. The replay reads the
+   *     repository at or past every entry it applies, so a moved branch needs no second write.
    */
-  default Applied applyReporting(Project.NameKey project, RefTransaction transaction) {
+  default Applied applyReporting(
+      Project.NameKey project, RefTransaction transaction, Set<Integer> alreadyReindexed) {
     apply(project, transaction);
     return new Applied(Set.of(), Set.of());
   }

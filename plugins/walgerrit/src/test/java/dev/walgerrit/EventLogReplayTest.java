@@ -15,6 +15,7 @@ package dev.walgerrit;
 
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.gerrit.entities.Change;
@@ -101,6 +102,70 @@ class EventLogReplayTest {
     assertEquals(List.of(11), foreign.updates.get(2).getChangesList());
   }
 
+  @Test
+  void eachReplayIndexesTheOpenChangesOfAMovedBranchOnce() throws Exception {
+    WalGitRepositoryManager manager =
+        new WalGitRepositoryManager(new WalGitConfiguration(BackendType.LOCAL, storagePath));
+    Project.NameKey project = Project.nameKey("platform/moves");
+    manager.createRepository(project).close();
+    ManifestStore store = manager.manifestStore(project);
+    List<Set<Integer>> written = new ArrayList<>();
+    List<Set<Integer>> skipped = new ArrayList<>();
+    boolean[] failing = {false};
+    IndexEventApplier branches =
+        new IndexEventApplier() {
+          @Override
+          public void apply(Project.NameKey name, RefTransaction transaction) {
+            throw new AssertionError("The tailer reports what the replay already indexed");
+          }
+
+          @Override
+          public Applied applyReporting(
+              Project.NameKey name, RefTransaction transaction, Set<Integer> alreadyReindexed) {
+            if (failing[0] && !alreadyReindexed.isEmpty()) {
+              throw new IllegalStateException("injected document write failure");
+            }
+            Set<Integer> open = new HashSet<>(Set.of(7, 9));
+            open.removeAll(alreadyReindexed);
+            written.add(open);
+            return new Applied(open, Set.of());
+          }
+
+          @Override
+          public void reindex(Project.NameKey name, IndexUpdate update, Set<Integer> already) {
+            skipped.add(Set.copyOf(already));
+          }
+        };
+    IndexEventTailer tailer = tailer(manager, branches, storagePath.resolve("READY"), true);
+    tailer.catchUp(project);
+    written.clear();
+
+    moveBranch(manager, project, "one");
+    moveBranch(manager, project, "two");
+    store.publishJournal(List.of(), IndexUpdate.newBuilder().addChanges(7).addChanges(9).build());
+    tailer.catchUp(project);
+    assertEquals(List.of(Set.of(7, 9), Set.of()), written);
+    assertEquals(List.of(Set.of(7, 9)), skipped, "the other node's writes are covered too");
+
+    // The second move fails after the first one's cursor is saved: the retry starts from nothing.
+    written.clear();
+    moveBranch(manager, project, "three");
+    moveBranch(manager, project, "four");
+    failing[0] = true;
+    assertThrows(IllegalStateException.class, () -> tailer.catchUp(project));
+    tailer.catchUp(project);
+    assertEquals(List.of(Set.of(7, 9), Set.of(7, 9)), written);
+  }
+
+  private static void moveBranch(
+      WalGitRepositoryManager manager, Project.NameKey project, String message) throws Exception {
+    try (org.eclipse.jgit.lib.Repository repository = manager.openRepository(project)) {
+      org.eclipse.jgit.lib.RefUpdate update = repository.updateRef("refs/heads/main");
+      update.setNewObjectId(WalGitRepositoryManagerTest.insertCommit(repository, message));
+      update.forceUpdate();
+    }
+  }
+
   private IndexEventTailer tailer(
       WalGitRepositoryManager manager, IndexEventApplier applier, Path marker, boolean foreign) {
     IndexEventTailer tailer =
@@ -124,7 +189,8 @@ class EventLogReplayTest {
     }
 
     @Override
-    public Applied applyReporting(Project.NameKey project, RefTransaction transaction) {
+    public Applied applyReporting(
+        Project.NameKey project, RefTransaction transaction, Set<Integer> alreadyReindexed) {
       apply(project, transaction);
       Set<Integer> indexed = new HashSet<>();
       for (var update : transaction.getUpdatesList()) {
