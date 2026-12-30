@@ -224,7 +224,12 @@ public class ProjectCacheImpl implements ProjectCache {
     }
 
     try {
-      return inMemoryProjectCache.get(projectName).map(projectStateFactory::create);
+      Optional<CachedProjectConfig> config = inMemoryProjectCache.get(projectName);
+      if (config.isEmpty()) {
+        // Another server may create the project; do not cache absence.
+        inMemoryProjectCache.asMap().remove(projectName, config);
+      }
+      return config.map(projectStateFactory::create);
     } catch (ExecutionException e) {
       throw new StorageException(
           String.format("project state of project %s not available", projectName.get()), e);

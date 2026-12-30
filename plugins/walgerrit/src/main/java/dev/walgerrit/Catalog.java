@@ -230,6 +230,13 @@ final class Catalog {
   /** Lookups of the catalog's ref, for tests: what an unchanged catalog no longer costs. */
   private final AtomicLong refLookups = new AtomicLong();
 
+  /** Outcome of a {@link #readShared}, numbered when it starts. */
+  private record SharedRead(long number, @Nullable IOException failure) {}
+
+  private final ReentrantLock sharedReadLock = new ReentrantLock();
+  private final AtomicLong sharedReads = new AtomicLong();
+  private SharedRead lastSharedRead = new SharedRead(0, null); // guarded by sharedReadLock
+
   // This process's writers take turns: each commit is built on the tip the previous one left.
   private final ReentrantLock commitLock = new ReentrantLock(true);
   private final AtomicLong lostRaces = new AtomicLong();
@@ -264,6 +271,42 @@ final class Catalog {
    */
   Optional<Binding> resolve(Project.NameKey name, boolean authoritative) throws IOException {
     return snapshot(authoritative).binding(name);
+  }
+
+  /** Returns {@code name}'s binding, refreshing the catalog once if unknown or pending. */
+  Optional<Binding> resolveOrRead(Project.NameKey name) throws IOException {
+    Optional<Binding> known = resolve(name, false);
+    if (known.isPresent() && !known.get().pending()) {
+      return known;
+    }
+    readShared();
+    return resolve(name, false);
+  }
+
+  /**
+   * Conditionally refreshes the catalog manifest, keeping handle caches when unchanged. Callers
+   * waiting on an in-flight refresh share the next one and its failure.
+   */
+  private void readShared() throws IOException {
+    long startedBefore = sharedReads.get();
+    sharedReadLock.lock();
+    try {
+      if (lastSharedRead.number() <= startedBefore) {
+        long number = sharedReads.incrementAndGet();
+        IOException failure = null;
+        try {
+          handle().manifestStore().refresh();
+        } catch (IOException unreadable) {
+          failure = unreadable;
+        }
+        lastSharedRead = new SharedRead(number, failure);
+      }
+      if (lastSharedRead.failure() != null) {
+        throw new IOException("Cannot read the catalog", lastSharedRead.failure());
+      }
+    } finally {
+      sharedReadLock.unlock();
+    }
   }
 
   /** The names that currently have an active binding, in order. */

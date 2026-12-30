@@ -166,7 +166,7 @@ public final class WalGitRepositoryManager implements GitRepositoryManager, Life
   @Override
   public Status getRepositoryStatus(Project.NameKey name) {
     try {
-      Optional<Binding> binding = catalog.resolve(name, false);
+      Optional<Binding> binding = catalog.resolveOrRead(name);
       return binding.filter(Binding::active).isPresent() ? Status.ACTIVE : Status.NON_EXISTENT;
     } catch (IOException exception) {
       return Status.UNAVAILABLE;
@@ -192,15 +192,15 @@ public final class WalGitRepositoryManager implements GitRepositoryManager, Life
 
   /**
    * Opening a handle is the request-level freshness boundary: one conditional read of the catalog,
-   * which every repository shares, and one of the repository's manifest.
+   * which every repository shares, and one of the repository's manifest. With {@code
+   * walgerrit.manifestRevalidateOnOpen} off, only unknown or pending names read the catalog.
    */
   @Override
   public Repository openRepository(Project.NameKey name)
       throws RepositoryNotFoundException, IOException {
     boolean revalidate = configuration.manifestRevalidateOnOpen();
     Binding binding =
-        catalog
-            .resolve(name, revalidate)
+        (revalidate ? catalog.resolve(name, true) : catalog.resolveOrRead(name))
             .orElseThrow(() -> new RepositoryNotFoundException(name.get()));
     if (!binding.active()) {
       throw new RepositoryNotFoundException(name.get() + " " + Namespace.describe(binding));

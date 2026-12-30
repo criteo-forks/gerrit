@@ -34,7 +34,9 @@ name to two repositories or delete one name twice.
 Opening a repository resolves its name through the catalog. With `manifestRevalidateOnOpen` on,
 every open reads the catalog's manifest conditionally, the same one read that keeps the
 repository fresh. Off, opens use the node's observed catalog, which the index tailer's sweeps and
-peers' gossip hints keep current, as for any repository.
+peers' gossip hints keep current, as for any repository. Before reporting a missing repository, the
+node reads the catalog manifest once, so a newly created repository is available on every node
+immediately. Waiting lookups share a read, and deleted names need none.
 
 ## Write epochs fence writers
 

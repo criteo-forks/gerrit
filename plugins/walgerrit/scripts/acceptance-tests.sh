@@ -35,6 +35,7 @@ if [[ ${#targets[@]} -eq 0 ]]; then
     "//javatests/com/google/gerrit/acceptance/..."
     "//javatests/com/google/gerrit/acceptance:WalGerritBranchReplayIT"
     "//javatests/com/google/gerrit/acceptance:WalGerritChangeKeyRaceIT"
+    "//javatests/com/google/gerrit/acceptance:WalGerritNewRepositoryIT"
   )
 fi
 

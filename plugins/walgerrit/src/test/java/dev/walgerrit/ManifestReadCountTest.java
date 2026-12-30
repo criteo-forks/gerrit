@@ -16,6 +16,7 @@ package dev.walgerrit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.gerrit.entities.Project;
@@ -23,12 +24,16 @@ import dev.walgerrit.proto.StorageProto.IndexCursor;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentSkipListMap;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import com.google.gerrit.server.config.GerritRuntime;
+import org.eclipse.jgit.errors.RepositoryNotFoundException;
 import org.eclipse.jgit.lib.CommitBuilder;
 import org.eclipse.jgit.lib.Config;
 import org.eclipse.jgit.lib.Constants;
@@ -50,6 +55,7 @@ import org.junit.jupiter.api.io.TempDir;
  */
 class ManifestReadCountTest {
   private static final int COMMITS = 200;
+  private static final String CATALOG_READ = "GET-if-changed catalog/manifest.pb";
 
   @TempDir Path root;
 
@@ -245,6 +251,64 @@ class ManifestReadCountTest {
     always.openRepository(project).close();
     always.openRepository(project).close();
     assertEquals(2, store.repositoryManifestReads(), "an interval of 0 keeps every open revalidating");
+  }
+
+  @Test
+  void onlyNamesANodeDoesNotKnowReadTheCatalogAndTheyShareTheRead() throws Exception {
+    CountDownLatch release = new CountDownLatch(1);
+    AtomicBoolean hold = new AtomicBoolean();
+    CountingObjectStore store =
+        new CountingObjectStore(new FileObjectStore(root.resolve("bucket"))) {
+          @Override
+          public ConditionalRead getIfChanged(String key, String knownVersion) throws IOException {
+            if (hold.get()) {
+              try {
+                release.await();
+              } catch (InterruptedException interrupted) {
+                throw new IOException(interrupted);
+              }
+            }
+            return super.getIfChanged(key, knownVersion);
+          }
+        };
+    WalGitRepositoryManager writer = manager(store, "1 h", true, "writer");
+    WalGitRepositoryManager node = manager(store, "1 h", false, "node");
+    Project.NameKey known = Project.nameKey("platform/known");
+    Project.NameKey deleted = Project.nameKey("platform/deleted");
+    writer.createRepository(known).close();
+    writer.createRepository(deleted).close();
+    writer.namespace().delete(deleted, false);
+    node.openRepository(known).close();
+
+    store.reset();
+    long lookups = node.catalog().refLookups();
+    assertThrows(
+        RepositoryNotFoundException.class,
+        () -> node.openRepository(Project.nameKey("platform/typo")));
+    assertEquals(1, store.count(CATALOG_READ), "an unknown name reads the catalog once");
+    for (int i = 0; i < 5; i++) {
+      node.openRepository(known).close();
+      assertThrows(RepositoryNotFoundException.class, () -> node.openRepository(deleted));
+    }
+    assertEquals(1, store.count(CATALOG_READ), "known and deleted names do not");
+    assertEquals(lookups, node.catalog().refLookups(), "and still resolve from memory");
+
+    store.reset();
+    hold.set(true);
+    List<Thread> scanners = new ArrayList<>();
+    for (int i = 0; i < 20; i++) {
+      Project.NameKey unknown = Project.nameKey("scan/" + i);
+      scanners.add(Thread.ofPlatform().start(() -> node.getRepositoryStatus(unknown)));
+    }
+    while (!scanners.stream().allMatch(thread -> thread.getState() == Thread.State.WAITING)) {
+      Thread.sleep(10);
+    }
+    node.openRepository(known).close();
+    release.countDown();
+    for (Thread scanner : scanners) {
+      scanner.join();
+    }
+    assertEquals(2, store.count(CATALOG_READ), "lookups that waited share the next read");
   }
 
   @Test
