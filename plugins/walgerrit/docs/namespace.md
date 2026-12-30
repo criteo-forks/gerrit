@@ -35,6 +35,9 @@ Opening a repository resolves its name through the catalog. With `manifestRevali
 every open reads the catalog's manifest conditionally, the same one read that keeps the
 repository fresh. Off, opens use the node's observed catalog, which the index tailer's sweeps and
 peers' gossip hints keep current, as for any repository.
+A name that catalog lacks or holds as pending is looked up in the store before the open fails, so
+a project another node just created opens at once. Each open of an unknown name then costs one
+conditional read.
 
 ## Write epochs fence writers
 
