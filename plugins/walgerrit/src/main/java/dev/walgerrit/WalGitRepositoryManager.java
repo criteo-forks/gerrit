@@ -193,15 +193,19 @@ public final class WalGitRepositoryManager implements GitRepositoryManager, Life
   /**
    * Opening a handle is the request-level freshness boundary: one conditional read of the catalog,
    * which every repository shares, and one of the repository's manifest.
+   * With {@code walgerrit.manifestRevalidateOnOpen} off, only a name this node does not know as
+   * active or retired costs the catalog read.
    */
   @Override
   public Repository openRepository(Project.NameKey name)
       throws RepositoryNotFoundException, IOException {
     boolean revalidate = configuration.manifestRevalidateOnOpen();
-    Binding binding =
-        catalog
-            .resolve(name, revalidate)
-            .orElseThrow(() -> new RepositoryNotFoundException(name.get()));
+    Optional<Binding> observed = catalog.resolve(name, revalidate);
+    if (!revalidate && observed.map(Binding::pending).orElse(true)) {
+      // Another node may have created the project since this node last read the catalog.
+      observed = catalog.resolve(name, true);
+    }
+    Binding binding = observed.orElseThrow(() -> new RepositoryNotFoundException(name.get()));
     if (!binding.active()) {
       throw new RepositoryNotFoundException(name.get() + " " + Namespace.describe(binding));
     }

@@ -141,6 +141,17 @@ public class ProjectCacheIT extends AbstractDaemonTest {
   }
 
   @Test
+  public void findsProjectCreatedWithoutEvictionAfterNegativeLookup() throws Exception {
+    Project.NameKey createdElsewhere = Project.nameKey(name("created-elsewhere"));
+    assertThat(projectCache.get(createdElsewhere)).isEmpty();
+
+    // Another node sharing the repositories creates the project: nothing evicts this node's cache.
+    repoManager.createRepository(createdElsewhere).close();
+
+    assertThat(projectCache.get(createdElsewhere)).isPresent();
+  }
+
+  @Test
   public void invalidatesNegativeCachingAfterProjectCreation() throws Exception {
     long initialNumMisses = inMemoryProjectCache.stats().missCount();
     assertThat(inMemoryProjectCache.get(Project.nameKey(name("foo")))).isEmpty();

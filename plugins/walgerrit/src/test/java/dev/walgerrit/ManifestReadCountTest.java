@@ -16,6 +16,7 @@ package dev.walgerrit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import com.google.gerrit.entities.Project;
@@ -29,6 +30,7 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.atomic.AtomicLong;
 import com.google.gerrit.server.config.GerritRuntime;
+import org.eclipse.jgit.errors.RepositoryNotFoundException;
 import org.eclipse.jgit.lib.CommitBuilder;
 import org.eclipse.jgit.lib.Config;
 import org.eclipse.jgit.lib.Constants;
@@ -108,6 +110,27 @@ class ManifestReadCountTest {
       assertEquals(1, store.repositoryManifestReads(), "a new handle costs exactly one conditional read");
       assertEquals(0, store.writes());
     }
+  }
+
+  @Test
+  void onlyAnUnknownNameReadsTheCatalogWhenOpensReuseTheNodesView() throws Exception {
+    CountingObjectStore store = new CountingObjectStore(new FileObjectStore(root.resolve("bucket")));
+    WalGitRepositoryManager manager = manager(store, "1 h", false, "node");
+    Project.NameKey project = Project.nameKey("platform/known");
+    manager.createRepository(project).close();
+    manager.openRepository(project).close();
+    store.reset();
+
+    manager.openRepository(project).close();
+    assertEquals(0, store.count("GET-if-changed catalog/manifest.pb"), "a known name costs nothing");
+
+    assertThrows(
+        RepositoryNotFoundException.class,
+        () -> manager.openRepository(Project.nameKey("platform/unknown")));
+    assertEquals(
+        1,
+        store.count("GET-if-changed catalog/manifest.pb"),
+        "an unknown name costs one conditional catalog read");
   }
 
   @Test

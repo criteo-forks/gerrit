@@ -376,6 +376,22 @@ class ManifestFreshnessTest {
     assertTrue(fenced.get().getDeleted(), "the fence landed while the ref was being read");
   }
 
+  /** A name the node's catalog view lacks is looked up in the store before the open fails. */
+  @Test
+  void aProjectAnotherNodeCreatedOpensAtOnceWhileOpensReuseTheNodesView() throws Exception {
+    WalGitRepositoryManager nodeA = node("node-a", "0");
+    WalGitRepositoryManager nodeB = node("node-b", "1 h", false);
+    Project.NameKey project = Project.nameKey("platform/created-by-peer");
+    nodeA.createRepository(Project.nameKey("platform/earlier")).close();
+    assertThrows(RepositoryNotFoundException.class, () -> nodeB.openRepository(project));
+
+    nodeA.createRepository(project).close();
+
+    try (Repository reader = nodeB.openRepository(project)) {
+      assertTrue(reader.exactRef(Constants.HEAD).isSymbolic());
+    }
+  }
+
   private WalGitRepositoryManager node(String name, String revalidateInterval) {
     return node(name, revalidateInterval, true);
   }
