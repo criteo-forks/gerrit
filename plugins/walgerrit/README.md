@@ -4,7 +4,7 @@ WalGerrit stores Gerrit's Git data in immutable files and publishes each ref tra
 atomically replacing a manifest. Nodes share the store; each node keeps its own Lucene indexes
 and follows the transaction log to update them. No separate index-event broker is required.
 
-This is an experimental backend for the Gerrit 3.14.2 fork on `walgerrit-3.14`. It supports a
+This is an experimental backend for the Gerrit 3.14.6 fork on `walgerrit-3.14`. It supports a
 local filesystem and S3-compatible storage. It uses JGit's DFS and reftable APIs without a JGit
 fork. See the [architecture](docs/architecture.md) for the integration boundary and the
 [roadmap](docs/roadmap.md) for remaining work.

@@ -44,6 +44,20 @@ the class path.
 +
 Default is to create H2 database in the db folder of the site path.
 +
+To configure an H2 database explicitly, use the `async:` file system:
++
+----
+[accountPatchReviewDb]
+  url = jdbc:h2:async:/path/to/db
+----
++
+For legacy configurations, Gerrit also accepts the previous
+`jdbc:h2:file:/path/to/db` form as an alias for `jdbc:h2:async:/path/to/db`.
+H2 documents the `async:` file system as a workaround for applications that
+may interrupt embedded H2 operations, but not as a complete safety guarantee.
+Use a client/server database for the strongest isolation from interrupted
+request threads.
++
 Changing this parameter requires to migrate database using the
 link:pgm-MigrateAccountPatchReviewDb.html[MigrateAccountPatchReviewDb] program.
 Migration cannot be done while the server is running.
@@ -4241,6 +4255,9 @@ If negative, `commitWithin` is disabled. Changes are flushed to disk when
 the in-memory buffer fills, but only committed and guaranteed to be synced
 to disk when the process finishes.
 +
+Ignored by the offline link:pgm-reindex.html[reindex] program, which always
+behaves as if `commitWithin` is negative.
++
 Defaults to 5 minutes.
 
 
@@ -5180,6 +5197,32 @@ the below configuration
 ----
 
 Gerrit will load `c-plugin` first, followed-up by `a-plugin` and `b-plugin` last.
+
+[[regex]]
+=== Section regex
+
+[[regex.allowedGroup]]regex.allowedGroup::
++
+List of groups whose members are allowed to provide regular expressions in
+requests to Gerrit or in configuration they create or update. This option may
+be specified more than once; membership in any listed group is sufficient.
++
+Defaults to allowing `Anonymous Users`, which means that everyone can supply
+regular expression operands. To block only anonymous users, set it to the
+system group `Registered Users`.
++
+The `Change Owner` system group is not supported because its membership depends
+on a specific change.
++
+The check applies to interactive change searches, including named queries
+expanded with `query:`, the `r=` parameter of the project, branch and tag
+listing APIs, `ssh ls-projects -r`, and new or changed submit requirement
+expressions, ACL ref patterns, and project notification filters. It does not
+apply when Gerrit evaluates regular expressions already stored in submit
+requirements, project watches, project notification filters or ACL ref patterns.
++
+This configuration is loaded at startup and cannot be hot-reloaded. Gerrit
+fails to start if any configured name cannot be resolved to a group.
 
 [[receive]]
 === Section receive
@@ -6154,6 +6197,14 @@ of them.
 
 By default uses the value of `sshd.listenAddress`.
 --
+
+[[sshd.generateHostKeys]]sshd.generateHostKeys::
++
+Whether link:pgm-init.html[init] generates missing SSH host keys in
+`'$site_path'/etc`. Set to `false` if host keys are provisioned
+externally, so that only those keys are offered to clients.
++
+By default, `true`.
 
 [[sshd.tcpKeepAlive]]sshd.tcpKeepAlive::
 +

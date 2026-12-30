@@ -26,8 +26,7 @@ jobs:
       - name: Check out Gerrit and pinned submodules
         uses: actions/checkout@v6
         with:
-          # The WalGerrit branch is only a handful of commits above v3.14.2. Keep enough history
-          # for Gerrit's version stamping without cloning the entire Gerrit project history.
+          # Keep enough history for Gerrit's version stamping without a full clone.
           fetch-depth: 50
           fetch-tags: true
           submodules: recursive
@@ -69,7 +68,7 @@ jobs:
           AWS_REGION: us-east-1
         run: ./mvnw --batch-mode --no-transfer-progress verify
 
-      - name: Build the Gerrit 3.14.2 release WAR and the readonly plugin
+      - name: Build the Gerrit 3.14.6 release WAR and the readonly plugin
         run: >-
           npx --yes @bazel/bazelisk build --config=java21
           --downloader_config=.github/bazel-downloader.cfg
@@ -85,7 +84,7 @@ jobs:
           cp bazel-bin/plugins/readonly/readonly.jar dist/readonly.jar
           cp plugins/walgerrit/docs/artifact-bundle.md dist/INSTALL.md
           printf '%s\n' "$SOURCE_COMMIT" > dist/SOURCE_COMMIT
-          printf '%s\n' '3.14.2' > dist/GERRIT_VERSION
+          printf '%s\n' '3.14.6' > dist/GERRIT_VERSION
           sha256sum dist/gerrit.war dist/walgerrit.jar dist/readonly.jar \
             | sed 's#dist/##' > dist/SHA256SUMS
           tar -C dist -czf dist/walgerrit-bundle.tar.gz \
@@ -100,7 +99,7 @@ jobs:
       - name: Upload deployment bundle
         uses: actions/upload-artifact@v7
         with:
-          name: walgerrit-3.14.2-${{ github.sha }}
+          name: walgerrit-3.14.6-${{ github.sha }}
           path: dist/
           if-no-files-found: error
           retention-days: 30
@@ -115,7 +114,7 @@ jobs:
       - name: Download tested deployment bundle
         uses: actions/download-artifact@v8
         with:
-          name: walgerrit-3.14.2-${{ github.sha }}
+          name: walgerrit-3.14.6-${{ github.sha }}
           path: dist
 
       - name: Verify release payload

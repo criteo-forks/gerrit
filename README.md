@@ -1,6 +1,6 @@
 # WalGerrit
 
-This is the Gerrit Code Review 3.14.2 fork for WalGerrit. The backend stores Git data in immutable
+This is the Gerrit Code Review 3.14.6 fork for WalGerrit. The backend stores Git data in immutable
 packs and reftables, publishes transactions through manifest compare-and-swap, and uses the same
 log to update each node's local search indexes. It does not require a JGit fork.
 

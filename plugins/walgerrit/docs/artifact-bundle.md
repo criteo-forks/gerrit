@@ -1,11 +1,11 @@
 # WalGerrit deployment bundle
 
-Deploy `gerrit.war` and `walgerrit.jar` from the same bundle. The WAR is the Gerrit 3.14.2 fork;
+Deploy `gerrit.war` and `walgerrit.jar` from the same bundle. The WAR is the Gerrit 3.14.6 fork;
 the JAR supplies its WalGerrit storage and index modules.
 
 The build workflow tests the exact pair before uploading it. Its smoke test covers fresh init,
 reindex, daemon readiness, shutdown, compaction, restart, index rebuilding and import.
-`SOURCE_COMMIT` identifies the source revision, `GERRIT_VERSION` records `3.14.2`, and
+`SOURCE_COMMIT` identifies the source revision, `GERRIT_VERSION` records `3.14.6`, and
 `SHA256SUMS` covers the WAR and both JARs. `readonly.jar` is the readonly plugin built against this
 WAR; a shadow deployment loads it to refuse writes.
 

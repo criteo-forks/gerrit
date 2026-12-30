@@ -975,6 +975,17 @@ suite('gr-router tests', () => {
           });
         });
 
+        test('DIFF commit message magic path round-trips', async () => {
+          // createDiffUrl emits %2FCOMMIT_MSG; the router decodes the encoded
+          // separator back to the magic path /COMMIT_MSG.
+          await checkUrlToState('/c/test-project/+/42/4..7/%2FCOMMIT_MSG', {
+            ...createDiffViewState(),
+            basePatchNum: 4 as BasePatchSetNum,
+            patchNum: 7 as RevisionPatchSetNum,
+            diffView: {path: '/COMMIT_MSG'},
+          });
+        });
+
         test('COMMENT base..1', async () => {
           const change: ParsedChangeInfo = createParsedChange();
           const repo = change.project;
@@ -1057,14 +1068,47 @@ suite('gr-router tests', () => {
       });
 
       test('CHANGE_EDIT', async () => {
-        // CHANGE_EDIT: /^\/c\/(.+)\/\+\/(\d+)(\/(\d+))?,edit\/?$/,
+        // CHANGE_EDIT:
+        // /^\/c\/(.+)\/\+\/(\d+)(\/?((-?\d+|edit)(\.\.(\d+|edit))?))?,edit\/?$/,
         await checkUrlToState('/c/foo/bar/+/1234/3,edit', {
           ...createChangeViewState(),
           repo: 'foo/bar' as RepoName,
           changeNum: 1234 as NumericChangeId,
           view: GerritView.CHANGE,
           childView: ChangeChildView.OVERVIEW,
+          basePatchNum: PARENT,
           patchNum: 3 as RevisionPatchSetNum,
+          edit: true,
+        });
+        // Editing a merge commit with a merge parent as the base.
+        await checkUrlToState('/c/foo/bar/+/1234/-1..3,edit', {
+          ...createChangeViewState(),
+          repo: 'foo/bar' as RepoName,
+          changeNum: 1234 as NumericChangeId,
+          view: GerritView.CHANGE,
+          childView: ChangeChildView.OVERVIEW,
+          basePatchNum: -1 as BasePatchSetNum,
+          patchNum: 3 as RevisionPatchSetNum,
+          edit: true,
+        });
+        await checkUrlToState('/c/foo/bar/+/1234/2..3,edit', {
+          ...createChangeViewState(),
+          repo: 'foo/bar' as RepoName,
+          changeNum: 1234 as NumericChangeId,
+          view: GerritView.CHANGE,
+          childView: ChangeChildView.OVERVIEW,
+          basePatchNum: 2 as BasePatchSetNum,
+          patchNum: 3 as RevisionPatchSetNum,
+          edit: true,
+        });
+        await checkUrlToState('/c/foo/bar/+/1234,edit', {
+          ...createChangeViewState(),
+          repo: 'foo/bar' as RepoName,
+          changeNum: 1234 as NumericChangeId,
+          view: GerritView.CHANGE,
+          childView: ChangeChildView.OVERVIEW,
+          basePatchNum: undefined,
+          patchNum: undefined,
           edit: true,
         });
       });

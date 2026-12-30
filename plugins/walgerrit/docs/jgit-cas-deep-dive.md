@@ -4,8 +4,8 @@ JGit supplies the immutable-file and atomic-ref primitives WalGerrit needs. WalG
 distributed publication, freshness and recovery around them. The storage engine does not require
 a JGit fork.
 
-This audit targets Gerrit 3.14.2 and its pinned JGit revision,
-[`38da6c1f8f8bc2ec7a19f4115fcea7c94a5875fa`](https://eclipse.googlesource.com/jgit/jgit/+/38da6c1f8f8bc2ec7a19f4115fcea7c94a5875fa/).
+This audit targets Gerrit 3.14.6 and its pinned JGit revision,
+[`c4a4b513583c1a1205dd804bd30f6705a0d72f2d`](https://eclipse.googlesource.com/jgit/jgit/+/c4a4b513583c1a1205dd804bd30f6705a0d72f2d/).
 The [consistency contract](consistency.md) defines the protocol; this document connects that
 contract to the APIs and test sources.
 
@@ -56,10 +56,10 @@ remove the backend's responsibility to validate the complete replacement set. Wa
 compactor uses `DfsPackCompactor`; it does not invoke command-line Git for runtime maintenance.
 
 Relevant pinned sources:
-[DfsObjDatabase](https://eclipse.googlesource.com/jgit/jgit/+/38da6c1f8f8bc2ec7a19f4115fcea7c94a5875fa/org.eclipse.jgit/src/org/eclipse/jgit/internal/storage/dfs/DfsObjDatabase.java),
-[DfsReftableBatchRefUpdate](https://eclipse.googlesource.com/jgit/jgit/+/38da6c1f8f8bc2ec7a19f4115fcea7c94a5875fa/org.eclipse.jgit/src/org/eclipse/jgit/internal/storage/dfs/DfsReftableBatchRefUpdate.java),
-[ReftableBatchRefUpdate](https://eclipse.googlesource.com/jgit/jgit/+/38da6c1f8f8bc2ec7a19f4115fcea7c94a5875fa/org.eclipse.jgit/src/org/eclipse/jgit/internal/storage/reftable/ReftableBatchRefUpdate.java),
-[DfsPackCompactor](https://eclipse.googlesource.com/jgit/jgit/+/38da6c1f8f8bc2ec7a19f4115fcea7c94a5875fa/org.eclipse.jgit/src/org/eclipse/jgit/internal/storage/dfs/DfsPackCompactor.java).
+[DfsObjDatabase](https://eclipse.googlesource.com/jgit/jgit/+/c4a4b513583c1a1205dd804bd30f6705a0d72f2d/org.eclipse.jgit/src/org/eclipse/jgit/internal/storage/dfs/DfsObjDatabase.java),
+[DfsReftableBatchRefUpdate](https://eclipse.googlesource.com/jgit/jgit/+/c4a4b513583c1a1205dd804bd30f6705a0d72f2d/org.eclipse.jgit/src/org/eclipse/jgit/internal/storage/dfs/DfsReftableBatchRefUpdate.java),
+[ReftableBatchRefUpdate](https://eclipse.googlesource.com/jgit/jgit/+/c4a4b513583c1a1205dd804bd30f6705a0d72f2d/org.eclipse.jgit/src/org/eclipse/jgit/internal/storage/reftable/ReftableBatchRefUpdate.java),
+[DfsPackCompactor](https://eclipse.googlesource.com/jgit/jgit/+/c4a4b513583c1a1205dd804bd30f6705a0d72f2d/org.eclipse.jgit/src/org/eclipse/jgit/internal/storage/dfs/DfsPackCompactor.java).
 
 ## Ref retries rebuild the transaction
 

@@ -76,6 +76,8 @@ junit_tests(
         "//java/com/google/gerrit/testing:test-ref-update-context",
         "//java/com/google/gerrit/truth",
         "//javatests/com/google/gerrit/util/http/testutil",
+        "//lib:args4j",
+        "//lib:automaton",
         "//lib:gson",
         "//lib:guava",
         "//lib:guava-retrying",

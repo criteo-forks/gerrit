@@ -449,6 +449,14 @@ export class GrChangeView extends LitElement {
   // visible for testing
   viewModelPatchNum?: RevisionPatchSetNum;
 
+  /**
+   * Simply reflects the router-model value, i.e. `undefined` unless the base is
+   * explicitly part of the URL. Note that `basePatchNum` may differ, because
+   * the change model fills in a default.
+   */
+  // visible for testing
+  viewModelBasePatchNum?: BasePatchSetNum;
+
   private readonly shortcutsController = new ShortcutController(this);
 
   private readonly getNavigation = resolve(this, navigationToken);
@@ -620,6 +628,13 @@ export class GrChangeView extends LitElement {
       () => this.getViewModel().patchNum$,
       patchNum => {
         this.viewModelPatchNum = patchNum;
+      }
+    );
+    subscribe(
+      this,
+      () => this.getViewModel().basePatchNum$,
+      basePatchNum => {
+        this.viewModelBasePatchNum = basePatchNum;
       }
     );
     subscribe(
@@ -881,6 +896,8 @@ export class GrChangeView extends LitElement {
           display: flex;
           flex: 1;
           min-width: 500px;
+          /* Needed to overflow on mobile properly */
+          max-width: 100%;
         }
         .headerSubject {
           font-family: var(--header-font-family);
@@ -1313,7 +1330,7 @@ export class GrChangeView extends LitElement {
       {
         label: 'URL and title',
         shortcut: 'r',
-        value: `${changeURL}: ${this.change?.subject}`,
+        value: `${changeURL} - ${this.change?.subject}`,
       },
       {
         label: 'Markdown',
@@ -2379,7 +2396,7 @@ export class GrChangeView extends LitElement {
     const classes = ['header'];
     const status = this.computeChangeStatusChips()?.[0];
     if (status) {
-      classes.push(status.toLowerCase());
+      classes.push(status.toLowerCase().replace(/\s/g, '-'));
     }
     if (this.editMode) {
       classes.push('editMode');
@@ -2441,6 +2458,7 @@ export class GrChangeView extends LitElement {
       createChangeUrl({
         change: this.change,
         patchNum: this.viewModelPatchNum,
+        basePatchNum: this.viewModelBasePatchNum,
         edit: true,
         forceReload: true,
       })
@@ -2454,6 +2472,7 @@ export class GrChangeView extends LitElement {
       createChangeUrl({
         change: this.change,
         patchNum: this.patchNum,
+        basePatchNum: this.basePatchNum,
         forceReload: true,
       })
     );
