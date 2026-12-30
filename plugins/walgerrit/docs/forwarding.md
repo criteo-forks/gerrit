@@ -79,11 +79,12 @@ The entry node authenticates the user and applies Gerrit's CSRF check. An identi
 eligible request takes at most one hop. The destination checks its own node name, the request's
 eligibility under its own placement, the account's active state and the permissions for the
 operation. Only its private connector accepts a peer identity. The public connector rejects
-peer headers, `/peerz` and the private SSH query handler.
+peer headers, `/peerz` and the private SSH query and review handlers.
 
 | Entry request | How it executes |
 | --- | --- |
 | SSH `git-receive-pack PROJECT` | A single private HTTPS POST carries the bidirectional Git stream. The destination runs JGit receive-pack, advertises its refs and capabilities, then processes the client's commands and pack. The response carries stdout, stderr and a final exit status. Git push options, side-band and report-status use their native encoding. |
+| SSH `gerrit review` | One private HTTPS POST carries the parsed options and any JSON input. The destination resolves the patch sets before answering, then applies the reviews and streams stderr and the exit status. |
 | Smart HTTP push | The receive-pack advertisement and POST remain normal Git HTTP requests. Each request is authenticated at entry. |
 | REST POST, PUT and DELETE | Requests of eligible classes go to the preferred node, with their query string and with any body other than a form. A request without a body carries an explicit zero length. The peer establishes a request-scoped identity. |
 
@@ -100,7 +101,7 @@ These execute where they arrive, on every node. The reason is the label of
 
 | Request | Reason |
 | --- | --- |
-| Reads other than the REST change list, and SSH commands other than `git-receive-pack` or `gerrit query` | not counted |
+| Reads other than the REST change list, and SSH commands other than `git-receive-pack`, `gerrit query` or `gerrit review` | not counted |
 | REST writes under `/config/` and `/plugins/`, which administer one node | `config`, `plugins` |
 | REST writes under any other top-level collection | `endpoint` |
 | Reviewed flags, which each node stores for itself | `reviewed` |
@@ -115,7 +116,8 @@ These execute where they arrive, on every node. The reason is the label of
 | An anonymous request | `anonymous` |
 | A cookie-authenticated REST write without the session's CSRF token | `csrf` |
 | A request whose client address is unknown or whose path would be read as a host | `unforwardable` |
-| An SSH push with command-line reviewer or CC options | `options` |
+| An SSH push with command-line reviewer or CC options; an SSH review with plugin options, tracing or a deadline | `options` |
+| An SSH review of more than 16 MiB | `body` |
 | A view or collection addressed with a plugin's name, as `PLUGIN~NAME` | `plugin` |
 
 Qualified plugin views and collections and the resources below
@@ -191,6 +193,9 @@ and authentication systems still need capacity.
 | A submitted HTTP mutation loses its reply | Return 502 with an uncertain-outcome message. A failure partway through a response terminates that response. |
 | A native SSH push loses the peer before any output or receives a 503 before its advertisement | Execute locally. The relay has not read any client data. |
 | A native SSH push loses the peer after output begins | Report a failure. If the relay has consumed client input, the write may have landed. |
+| An SSH review loses the peer before its body is sent or receives a 503 | Apply locally. |
+| An SSH review loses the peer after its body is sent | Report a failure. The review may have been applied. |
+| The peer cannot find a patch set of an SSH review: `patch_set` | Apply locally. |
 | The peer refuses before execution: `ineligible` for its rules, `destination` for a wrong node or `unavailable` when it cannot execute | Execute locally if the body is unread. The peer sends `X-Gerrit-Peer-Refused` with the reason; `Expect: 100-continue` can keep the body unread at entry. |
 | The peer refuses such a hand-over after the body was sent | Return 503 with `Retry-After`. Nothing was written. |
 | The peer refuses the caller: `account` for an inactive or unknown account, `identity` for an unusable identity, or `credentials` when the hop carried client credentials | Return 403; an SSH push fails. Neither node executes the request. |
@@ -205,7 +210,7 @@ pod can lose its final reply.
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `write_forwarding/requests` | `transport`: `http`, `ssh`, `http_query`, `ssh_query`; `outcome` | Writes and searches by routing outcome. |
+| `write_forwarding/requests` | `transport`: `http`, `ssh`, `ssh_review`, `http_query`, `ssh_query`; `outcome` | Writes and searches by routing outcome. |
 | `write_forwarding/ineligible` | `transport`, `reason` | Writes kept at entry, by the reason in [Request handling](#request-handling). |
 | `write_forwarding/peers` | | Peers this node may hand writes to. |
 | `write_forwarding/cluster_executor` | | Whether this node is the executor. |

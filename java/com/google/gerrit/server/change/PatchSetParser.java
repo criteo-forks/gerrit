@@ -12,21 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package com.google.gerrit.sshd.commands;
+package com.google.gerrit.server.change;
 
 import com.google.gerrit.common.Nullable;
 import com.google.gerrit.entities.Change;
 import com.google.gerrit.entities.PatchSet;
 import com.google.gerrit.entities.Project;
 import com.google.gerrit.entities.RefNames;
+import com.google.gerrit.extensions.restapi.UnprocessableEntityException;
 import com.google.gerrit.git.ObjectIds;
 import com.google.gerrit.server.PatchSetUtil;
-import com.google.gerrit.server.change.ChangeFinder;
 import com.google.gerrit.server.notedb.ChangeNotes;
-import com.google.gerrit.server.project.ProjectState;
 import com.google.gerrit.server.query.change.ChangeData;
 import com.google.gerrit.server.query.change.InternalChangeQuery;
-import com.google.gerrit.sshd.BaseCommand.UnloggedFailure;
 import com.google.inject.Inject;
 import com.google.inject.Provider;
 import com.google.inject.Singleton;
@@ -53,33 +51,34 @@ public class PatchSetParser {
     this.changeFinder = changeFinder;
   }
 
-  public PatchSet parsePatchSet(String token, ProjectState projectState, String branch)
-      throws UnloggedFailure {
+  public record Target(Project.NameKey project, PatchSet patchSet) {}
+
+  public Target parse(String token, @Nullable Project.NameKey project, @Nullable String branch)
+      throws UnprocessableEntityException {
     // By commit?
     //
     if (token.matches("^([0-9a-fA-F]{4," + ObjectIds.STR_LEN + "})$")) {
       InternalChangeQuery query = queryProvider.get();
       List<ChangeData> cds;
       branch = branch != null ? RefNames.fullName(branch) : null;
-      if (projectState != null) {
-        Project.NameKey p = projectState.getNameKey();
+      if (project != null) {
         if (branch != null) {
-          cds = query.byBranchCommit(p.get(), branch, token);
+          cds = query.byBranchCommit(project.get(), branch, token);
         } else {
-          cds = query.byProjectCommit(p, token);
+          cds = query.byProjectCommit(project, token);
         }
       } else {
         cds = query.byCommit(token);
       }
-      List<PatchSet> matches = new ArrayList<>(cds.size());
+      List<Target> matches = new ArrayList<>(cds.size());
       for (ChangeData cd : cds) {
         Change c = cd.change();
-        if (!(inProject(c, projectState) && inBranch(c, branch))) {
+        if (!(inProject(c, project) && inBranch(c, branch))) {
           continue;
         }
         for (PatchSet ps : cd.patchSets()) {
           if (ObjectIds.matchesAbbreviation(ps.commitId(), token)) {
-            matches.add(ps);
+            matches.add(new Target(c.getProject(), ps));
           }
         }
       }
@@ -103,30 +102,30 @@ public class PatchSetParser {
       } catch (IllegalArgumentException e) {
         throw error("\"" + token + "\" is not a valid patch set", e);
       }
-      ChangeNotes notes = getNotes(projectState, patchSetId.changeId());
+      ChangeNotes notes = getNotes(project, patchSetId.changeId());
       PatchSet patchSet = psUtil.get(notes, patchSetId);
       if (patchSet == null) {
         throw error("\"" + token + "\" no such patch set");
       }
-      if (projectState != null || branch != null) {
+      if (project != null || branch != null) {
         Change change = notes.getChange();
-        if (!inProject(change, projectState)) {
-          throw error("change " + change.getId() + " not in project " + projectState.getName());
+        if (!inProject(change, project)) {
+          throw error("change " + change.getId() + " not in project " + project);
         }
         if (!inBranch(change, branch)) {
           throw error("change " + change.getId() + " not in branch " + branch);
         }
       }
-      return patchSet;
+      return new Target(notes.getProjectName(), patchSet);
     }
 
     throw error("\"" + token + "\" is not a valid patch set");
   }
 
-  private ChangeNotes getNotes(@Nullable ProjectState projectState, Change.Id changeId)
-      throws UnloggedFailure {
-    if (projectState != null) {
-      return notesFactory.create(projectState.getNameKey(), changeId);
+  private ChangeNotes getNotes(@Nullable Project.NameKey project, Change.Id changeId)
+      throws UnprocessableEntityException {
+    if (project != null) {
+      return notesFactory.create(project, changeId);
     }
     Optional<ChangeNotes> notes = changeFinder.findOne(changeId);
     if (!notes.isPresent()) {
@@ -135,12 +134,12 @@ public class PatchSetParser {
     return notesFactory.create(notes.get().getProjectName(), changeId);
   }
 
-  private static boolean inProject(Change change, ProjectState projectState) {
-    if (projectState == null) {
+  private static boolean inProject(Change change, @Nullable Project.NameKey project) {
+    if (project == null) {
       // No --project option, so they want every project.
       return true;
     }
-    return projectState.getNameKey().equals(change.getProject());
+    return project.equals(change.getProject());
   }
 
   private static boolean inBranch(Change change, String branch) {
@@ -151,11 +150,11 @@ public class PatchSetParser {
     return change.getDest().branch().equals(branch);
   }
 
-  public static UnloggedFailure error(String msg) {
-    return new UnloggedFailure(1, msg);
+  private static UnprocessableEntityException error(String msg) {
+    return new UnprocessableEntityException(msg);
   }
 
-  public static UnloggedFailure error(String msg, Throwable why) {
-    return new UnloggedFailure(1, msg, why);
+  private static UnprocessableEntityException error(String msg, Throwable why) {
+    return new UnprocessableEntityException(msg, why);
   }
 }

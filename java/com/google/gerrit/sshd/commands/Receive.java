@@ -87,7 +87,7 @@ final class Receive extends AbstractGitCommand {
                 ? "anonymous"
                 : currentUser.isImpersonated() || user.isImpersonated() ? "impersonated" : null;
     if (kept != null) {
-      peerRelay.ineligible(kept);
+      peerRelay.ineligible("ssh", kept);
       return false;
     }
     return peerRelay.receivePack(

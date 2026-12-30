@@ -76,6 +76,7 @@ public final class PeerWriteFilter implements Filter {
       protected void configureServlets() {
         filter("/*").through(PeerWriteFilter.class);
         serve(WriteForwarding.SSH_QUERY_PATH).with(PeerQueryServlet.class);
+        serve(WriteForwarding.SSH_REVIEW_PATH).with(PeerReviewServlet.class);
       }
     };
   }
@@ -107,6 +108,7 @@ public final class PeerWriteFilter implements Filter {
     if (!isPeer(req)) {
       if (hello
           || path.equals(WriteForwarding.SSH_QUERY_PATH)
+          || path.equals(WriteForwarding.SSH_REVIEW_PATH)
           || HEADERS.stream().anyMatch(header -> req.getHeader(header) != null)) {
         rsp.sendError(HttpServletResponse.SC_NOT_FOUND);
       } else {
@@ -137,13 +139,13 @@ public final class PeerWriteFilter implements Filter {
     boolean nativeReceive = req.getHeader(WriteForwarding.NATIVE_HEADER) != null;
     boolean sshQuery =
         path.equals(WriteForwarding.SSH_QUERY_PATH)
-            && req.getMethod().equals("POST")
-            && req.getQueryString() == null
-            && WriteForwarding.SSH_QUERY_TYPE.equals(req.getContentType())
-            && req.getContentLengthLong() > 0
-            && req.getContentLengthLong() <= WriteForwarding.MAX_SSH_QUERY_BYTES;
+            && sshCommand(req, WriteForwarding.SSH_QUERY_TYPE, WriteForwarding.MAX_SSH_QUERY_BYTES);
+    boolean sshReview =
+        path.equals(WriteForwarding.SSH_REVIEW_PATH)
+            && sshCommand(
+                req, WriteForwarding.SSH_REVIEW_TYPE, WriteForwarding.MAX_SSH_REVIEW_BYTES);
     boolean search = sshQuery || WriteForwardingFilter.changeSearch(req, path);
-    String refusal = refusal(req, path, self, address, id, nativeReceive, search);
+    String refusal = refusal(req, path, self, address, id, nativeReceive, search, sshReview);
     if (refusal != null) {
       refuse(rsp, refusal);
       return;
@@ -154,7 +156,9 @@ public final class PeerWriteFilter implements Filter {
     boolean first = req.getAttribute(PERMIT) == null;
     if (first && !pool.tryAcquire()) {
       forwarding.count(
-          search ? (sshQuery ? "ssh_query" : "http_query") : nativeReceive ? "ssh" : "http",
+          search
+              ? (sshQuery ? "ssh_query" : "http_query")
+              : sshReview ? "ssh_review" : nativeReceive ? "ssh" : "http",
           "inbound_busy");
       rsp.setHeader("Retry-After", "1");
       rsp.sendError(HttpServletResponse.SC_SERVICE_UNAVAILABLE);
@@ -178,6 +182,9 @@ public final class PeerWriteFilter implements Filter {
       }
       if (sshQuery) {
         req.setAttribute(PeerQueryServlet.ADMITTED, true);
+      }
+      if (sshReview) {
+        req.setAttribute(PeerReviewServlet.ADMITTED, true);
       }
       chain.doFilter(
           new HttpServletRequestWrapper(req) {
@@ -214,6 +221,14 @@ public final class PeerWriteFilter implements Filter {
     }
   }
 
+  private static boolean sshCommand(HttpServletRequest req, String type, int maxBytes) {
+    return req.getMethod().equals("POST")
+        && req.getQueryString() == null
+        && type.equals(req.getContentType())
+        && req.getContentLengthLong() > 0
+        && req.getContentLengthLong() <= maxBytes;
+  }
+
   /** Why this node does not execute the request for its peer, or null when it does. */
   @Nullable
   private String refusal(
@@ -223,7 +238,8 @@ public final class PeerWriteFilter implements Filter {
       @Nullable String address,
       @Nullable String id,
       boolean nativeReceive,
-      boolean search) {
+      boolean search,
+      boolean sshReview) {
     if (!self.equals(req.getHeader(WriteForwarding.FORWARDED_HEADER))) {
       return "destination";
     }
@@ -235,7 +251,7 @@ public final class PeerWriteFilter implements Filter {
       return "unavailable";
     }
     if ((search && !forwarding.canRelaySearch())
-        || (!search && !WriteForwardingFilter.eligibility(req, path).eligible())
+        || (!search && !sshReview && !WriteForwardingFilter.eligibility(req, path).eligible())
         || (nativeReceive
             && !(req.getMethod().equals("POST") && path.endsWith("/git-receive-pack")))) {
       return "ineligible";
@@ -261,7 +277,7 @@ public final class PeerWriteFilter implements Filter {
    * Refuses before execution or body consumption so entry can decide whether to execute. See {@link
    * WriteForwarding#executedAtEntry}.
    */
-  private static void refuse(HttpServletResponse rsp, String reason) throws IOException {
+  static void refuse(HttpServletResponse rsp, String reason) throws IOException {
     rsp.setHeader(WriteForwarding.REFUSED_HEADER, reason);
     rsp.sendError(HttpServletResponse.SC_FORBIDDEN);
   }

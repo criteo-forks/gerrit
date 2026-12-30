@@ -20,33 +20,27 @@ import static java.util.Objects.requireNonNull;
 
 import com.google.common.base.Strings;
 import com.google.common.collect.ImmutableList;
-import com.google.common.flogger.FluentLogger;
 import com.google.common.io.CharStreams;
 import com.google.gerrit.entities.LabelType;
 import com.google.gerrit.entities.LabelValue;
-import com.google.gerrit.entities.PatchSet;
 import com.google.gerrit.exceptions.StorageException;
-import com.google.gerrit.extensions.api.GerritApi;
-import com.google.gerrit.extensions.api.changes.AbandonInput;
-import com.google.gerrit.extensions.api.changes.ChangeApi;
-import com.google.gerrit.extensions.api.changes.Changes;
-import com.google.gerrit.extensions.api.changes.MoveInput;
 import com.google.gerrit.extensions.api.changes.NotifyHandling;
-import com.google.gerrit.extensions.api.changes.RestoreInput;
 import com.google.gerrit.extensions.api.changes.ReviewInput;
-import com.google.gerrit.extensions.api.changes.RevisionApi;
-import com.google.gerrit.extensions.common.ChangeInfo;
-import com.google.gerrit.extensions.restapi.RestApiException;
+import com.google.gerrit.extensions.restapi.UnprocessableEntityException;
 import com.google.gerrit.json.OutputFormat;
+import com.google.gerrit.server.CurrentUser;
 import com.google.gerrit.server.DynamicOptions;
+import com.google.gerrit.server.cancellation.RequestCancelledException;
+import com.google.gerrit.server.change.PatchSetParser.Target;
+import com.google.gerrit.server.change.SshReview;
 import com.google.gerrit.server.config.AllProjectsName;
-import com.google.gerrit.server.project.NoSuchChangeException;
+import com.google.gerrit.server.index.change.ChangeIndexNotFreshException;
 import com.google.gerrit.server.project.ProjectCache;
 import com.google.gerrit.server.project.ProjectState;
-import com.google.gerrit.server.update.RetryHelper;
-import com.google.gerrit.server.update.RetryableAction.ActionType;
 import com.google.gerrit.server.util.LabelVote;
+import com.google.gerrit.sshd.CommandExecutor;
 import com.google.gerrit.sshd.CommandMetaData;
+import com.google.gerrit.sshd.PeerRelay;
 import com.google.gerrit.sshd.SshCommand;
 import com.google.gerrit.util.cli.CmdLineParser;
 import com.google.gerrit.util.cli.OptionUtil;
@@ -56,15 +50,13 @@ import java.io.IOException;
 import java.io.InputStreamReader;
 import java.lang.reflect.AnnotatedElement;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
-import java.util.stream.Collectors;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import org.kohsuke.args4j.Argument;
 import org.kohsuke.args4j.CmdLineException;
 import org.kohsuke.args4j.Option;
@@ -74,8 +66,7 @@ import org.kohsuke.args4j.spi.OneArgumentOptionHandler;
 import org.kohsuke.args4j.spi.Setter;
 
 @CommandMetaData(name = "review", description = "Apply reviews to one or more patch sets")
-public class ReviewCommand extends SshCommand {
-  private static final FluentLogger logger = FluentLogger.forEnclosingClass();
+public class ReviewCommand extends SshCommand implements DynamicOptions.BeanReceiver {
 
   @Override
   protected final CmdLineParser newCmdLineParser(Object options) {
@@ -84,7 +75,7 @@ public class ReviewCommand extends SshCommand {
     return parser;
   }
 
-  private final Set<PatchSet> patchSets = new HashSet<>();
+  private final Map<String, String> patchSets = new LinkedHashMap<>();
 
   @Argument(
       index = 0,
@@ -93,14 +84,8 @@ public class ReviewCommand extends SshCommand {
       metaVar = "{COMMIT | CHANGE,PATCHSET}",
       usage = "list of commits or patch sets to review")
   void addPatchSetId(String token) {
-    try {
-      PatchSet ps = psParser.parsePatchSet(token, projectState, branch);
-      patchSets.add(ps);
-    } catch (UnloggedFailure e) {
-      throw new IllegalArgumentException(e.getMessage(), e);
-    } catch (StorageException e) {
-      throw new IllegalArgumentException("database error", e);
-    }
+    // --branch applies only to the patch sets after it.
+    patchSets.put(token, branch);
   }
 
   @Option(
@@ -166,17 +151,18 @@ public class ReviewCommand extends SshCommand {
 
   @Inject private AllProjectsName allProjects;
 
-  @Inject private GerritApi gApi;
+  @Inject private SshReview.Executor executor;
 
-  @Inject private PatchSetParser psParser;
+  @Inject private PeerRelay peerRelay;
 
-  @Inject private RetryHelper retryHelper;
+  @Inject @CommandExecutor private ScheduledThreadPoolExecutor commandExecutor;
 
+  private boolean pluginOptionsPresent;
   private Map<Option, LabelSetter> optionMap;
   private Map<String, Short> customLabels;
 
   @Override
-  protected void run() throws UnloggedFailure {
+  protected void run() throws IOException, UnloggedFailure {
     enableGracefulStop();
     if (abandonChange) {
       if (restoreChange) {
@@ -221,72 +207,72 @@ public class ReviewCommand extends SshCommand {
       }
     }
 
-    boolean ok = true;
-    ReviewInput input = null;
-    if (json) {
-      input = reviewFromJson();
-    }
-
-    for (PatchSet patchSet : patchSets) {
-      try {
-        if (input != null) {
-          applyReview(patchSet, input);
-        } else {
-          reviewPatchSet(patchSet);
-        }
-      } catch (RestApiException | UnloggedFailure e) {
-        ok = false;
-        writeError("error", e.getMessage() + "\n");
-      } catch (NoSuchChangeException e) {
-        ok = false;
-        writeError("error", "no such change " + patchSet.id().changeId().get());
-      } catch (Exception e) {
-        ok = false;
-        writeError("fatal", "internal server error while reviewing " + patchSet.id() + "\n");
-        logger.atSevere().withCause(e).log("internal error while reviewing %s", patchSet.id());
-      }
-    }
-
+    SshReview review = parsedReview();
+    Optional<Boolean> handedOver = handToPeer(review);
+    boolean ok = handedOver.isPresent() ? handedOver.get() : applyHere(review);
     if (!ok) {
       throw die("one or more reviews failed; review output above");
     }
   }
 
-  private void applyReview(PatchSet patchSet, ReviewInput review) throws Exception {
-    Changes changesApi = gApi.changes();
-    int changeNumber = patchSet.id().changeId().get();
-    String projectName;
-    if (projectState == null) {
-      logger.atWarning().log(
-          "Deprecated usage of review command: missing project for change number %d, patchset %d",
-          changeNumber, patchSet.number());
-      List<ChangeInfo> changeInfos = changesApi.query("change: " + changeNumber).get();
-      if (changeInfos.size() > 1) {
-        throw die(
-            String.format(
-                "Multiple changes (%d) found for change number %d in projects: %s",
-                changeInfos.size(),
-                changeNumber,
-                changeInfos.stream().map(ci -> ci.project).collect(Collectors.joining(", "))));
-      }
-      projectName = changeInfos.get(0).project;
-    } else {
-      projectName = projectState.getProject().getName();
+  private SshReview parsedReview() throws UnloggedFailure {
+    SshReview review = new SshReview();
+    review.patchSets = patchSets;
+    review.project = projectState == null ? null : projectState.getName();
+    review.input = json ? reviewFromJson() : null;
+    review.json = review.input != null;
+    if (!review.json) {
+      review.input = reviewFromOptions();
     }
-    @SuppressWarnings("unused")
-    var unused =
-        retryHelper
-            .action(
-                ActionType.CHANGE_UPDATE,
-                "applyReview",
-                () -> {
-                  changesApi
-                      .id(projectName, changeNumber)
-                      .revision(patchSet.number())
-                      .review(review);
-                  return null;
-                })
-            .call();
+    review.message = Strings.emptyToNull(changeComment);
+    review.abandon = abandonChange;
+    review.restore = restoreChange;
+    review.moveTo = moveToBranch;
+    review.rebase = rebaseChange;
+    review.submit = submitChange;
+    return review;
+  }
+
+  private Optional<Boolean> handToPeer(SshReview review) throws IOException, UnloggedFailure {
+    if (!peerRelay.active()) {
+      return Optional.empty();
+    }
+    CurrentUser caller = getSession().getUser();
+    String kept = null;
+    if (pluginOptionsPresent || hasRequestOptions()) {
+      kept = "options";
+    } else if (!caller.isIdentifiedUser() || !user.isIdentifiedUser()) {
+      kept = "anonymous";
+    } else if (caller.isImpersonated()
+        || user.isImpersonated()
+        || !caller.getAccountId().equals(user.getAccountId())) {
+      kept = "impersonated";
+    }
+    if (kept != null) {
+      peerRelay.ineligible(PeerRelay.REVIEW, kept);
+      return Optional.empty();
+    }
+    return peerRelay.review(
+        review, user.getAccountId(), getSession().getRemoteAddress(), commandExecutor, err);
+  }
+
+  private boolean applyHere(SshReview review) throws IOException, UnloggedFailure {
+    Set<Target> targets;
+    try {
+      targets = executor.resolve(review);
+    } catch (UnprocessableEntityException e) {
+      throw die(e.getMessage(), e);
+    } catch (ChangeIndexNotFreshException | RequestCancelledException e) {
+      throw die(e.getMessage());
+    } catch (StorageException e) {
+      throw die("database error", e);
+    }
+    return executor.apply(review, targets, err);
+  }
+
+  @Override
+  public void setDynamicBean(String plugin, DynamicOptions.DynamicBean dynamicBean) {
+    pluginOptionsPresent = true;
   }
 
   private ReviewInput reviewFromJson() throws UnloggedFailure {
@@ -298,8 +284,7 @@ public class ReviewCommand extends SshCommand {
     }
   }
 
-  private void reviewPatchSet(PatchSet patchSet) throws Exception {
-
+  private ReviewInput reviewFromOptions() {
     ReviewInput review = new ReviewInput();
     review.message = Strings.emptyToNull(changeComment);
     review.tag = Strings.emptyToNull(changeTag);
@@ -315,55 +300,7 @@ public class ReviewCommand extends SshCommand {
     if (abandonChange || restoreChange || moveToBranch != null) {
       review.message = null;
     }
-
-    try {
-      if (abandonChange) {
-        AbandonInput input = new AbandonInput();
-        input.message = Strings.emptyToNull(changeComment);
-        applyReview(patchSet, review);
-        getChangeApi(patchSet).abandon(input);
-      } else if (restoreChange) {
-        RestoreInput input = new RestoreInput();
-        input.message = Strings.emptyToNull(changeComment);
-        getChangeApi(patchSet).restore(input);
-        applyReview(patchSet, review);
-      } else {
-        applyReview(patchSet, review);
-      }
-
-      if (moveToBranch != null) {
-        MoveInput moveInput = new MoveInput();
-        moveInput.destinationBranch = moveToBranch;
-        moveInput.message = Strings.emptyToNull(changeComment);
-        getChangeApi(patchSet).move(moveInput);
-      }
-
-      if (rebaseChange) {
-        getRevisionApi(patchSet).rebase();
-      }
-
-      if (submitChange) {
-        getRevisionApi(patchSet).submit();
-      }
-
-    } catch (IllegalStateException | RestApiException e) {
-      throw die(e);
-    }
-  }
-
-  private ChangeApi getChangeApi(PatchSet patchSet) throws RestApiException {
-    if (projectState != null) {
-      return gApi.changes().id(projectState.getName(), patchSet.id().changeId().get());
-    }
-    /* Since we didn't get a project from the CLI we have to use the ambiguous
-     * Changes#id(String) that may fail to identify one single change and throw
-     * an exception.
-     */
-    return gApi.changes().id(String.valueOf(patchSet.id().changeId().get()));
-  }
-
-  private RevisionApi getRevisionApi(PatchSet patchSet) throws RestApiException {
-    return getChangeApi(patchSet).revision(patchSet.commitId().name());
+    return review;
   }
 
   @Override

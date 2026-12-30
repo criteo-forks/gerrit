@@ -13,17 +13,22 @@
 // limitations under the License.
 package com.google.gerrit.sshd;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
+
+import com.google.gerrit.common.Nullable;
 import com.google.gerrit.entities.Account;
 import com.google.gerrit.extensions.restapi.Url;
 import com.google.gerrit.server.PeerGitStream;
 import com.google.gerrit.server.WriteEligibility;
 import com.google.gerrit.server.WriteForwarding;
 import com.google.gerrit.server.WriteForwarding.Peer;
+import com.google.gerrit.server.change.SshReview;
 import com.google.gerrit.sshd.BaseCommand.Failure;
 import com.google.gerrit.sshd.BaseCommand.RelayedExit;
 import com.google.gerrit.sshd.BaseCommand.UnloggedFailure;
 import com.google.inject.Inject;
 import com.google.inject.Singleton;
+import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -40,11 +45,12 @@ import javax.net.ssl.SSLSocket;
 import org.apache.http.Header;
 import org.apache.http.HttpException;
 import org.apache.http.HttpResponse;
+import org.apache.http.entity.ByteArrayEntity;
 import org.apache.http.entity.InputStreamEntity;
 import org.apache.http.impl.DefaultBHttpClientConnection;
 import org.apache.http.message.BasicHttpEntityEnclosingRequest;
 
-/** Streams a native receive-pack through the peer HTTPS connector. */
+/** Relays native receive-packs and parsed reviews over the peer HTTPS connector. */
 @Singleton
 public final class PeerRelay {
   static final String NOT_APPLIED =
@@ -53,6 +59,15 @@ public final class PeerRelay {
   static final String AMBIGUOUS =
       "The peer stopped answering. The push may or may not have been applied. Fetch before you push"
           + " again.";
+  static final String AMBIGUOUS_REVIEW =
+      "The peer stopped answering. The review may or may not have been applied. Check the change"
+          + " before you retry.";
+
+  /** The transport label of reviews. */
+  public static final String REVIEW = "ssh_review";
+
+  private static final int REPLY_TIMEOUT_MILLIS = 15 * 60 * 1000;
+
   private final WriteForwarding forwarding;
   private final Map<ThreadPoolExecutor, AtomicInteger> outgoing = new ConcurrentHashMap<>();
 
@@ -67,8 +82,8 @@ public final class PeerRelay {
   }
 
   /** Counts a write command that is executed here, and why it may not be handed over. */
-  public void ineligible(String reason) {
-    forwarding.ineligible("ssh", reason);
+  public void ineligible(String transport, String reason) {
+    forwarding.ineligible(transport, reason);
   }
 
   public boolean receivePack(
@@ -89,10 +104,8 @@ public final class PeerRelay {
       forwarding.ineligible("ssh", "unforwardable");
       return false;
     }
-    AtomicInteger count = outgoing.computeIfAbsent(pool, unused -> new AtomicInteger());
-    if (count.incrementAndGet() > pool.getCorePoolSize() / 2) {
-      count.decrementAndGet();
-      forwarding.count("ssh", "busy");
+    AtomicInteger count = admit("ssh", pool);
+    if (count == null) {
       return false;
     }
     try {
@@ -100,6 +113,179 @@ public final class PeerRelay {
     } finally {
       count.decrementAndGet();
     }
+  }
+
+  /**
+   * Applies reviews on the preferred executor and writes failures to {@code err}.
+   *
+   * @return whether all succeeded, or empty to run locally (nothing was written)
+   */
+  public Optional<Boolean> review(
+      SshReview review,
+      Account.Id account,
+      SocketAddress from,
+      ThreadPoolExecutor pool,
+      OutputStream err)
+      throws IOException, UnloggedFailure {
+    Optional<Peer> target = forwarding.preferredPeer(WriteEligibility.CLUSTER_KEY);
+    if (target.isEmpty()) {
+      forwarding.count(REVIEW, "local");
+      return Optional.empty();
+    }
+    if (!(from instanceof InetSocketAddress client) || client.isUnresolved()) {
+      forwarding.ineligible(REVIEW, "unforwardable");
+      return Optional.empty();
+    }
+    byte[] body = SshReview.GSON.toJson(review).getBytes(UTF_8);
+    if (body.length > WriteForwarding.MAX_SSH_REVIEW_BYTES) {
+      forwarding.ineligible(REVIEW, "body");
+      return Optional.empty();
+    }
+    AtomicInteger count = admit(REVIEW, pool);
+    if (count == null) {
+      return Optional.empty();
+    }
+    ByteArrayOutputStream failures = new ByteArrayOutputStream();
+    try {
+      return relayReview(target.get(), body, account, client, failures);
+    } finally {
+      count.decrementAndGet();
+      failures.writeTo(err);
+    }
+  }
+
+  /** Takes one of the pool's hand-over permits; null when none is left. */
+  @Nullable
+  private AtomicInteger admit(String transport, ThreadPoolExecutor pool) {
+    AtomicInteger count = outgoing.computeIfAbsent(pool, unused -> new AtomicInteger());
+    if (count.incrementAndGet() > pool.getCorePoolSize() / 2) {
+      count.decrementAndGet();
+      forwarding.count(transport, "busy");
+      return null;
+    }
+    return count;
+  }
+
+  private Optional<Boolean> relayReview(
+      Peer peer, byte[] body, Account.Id account, InetSocketAddress from, OutputStream failures)
+      throws UnloggedFailure {
+    boolean sent = false;
+    try (SSLSocket socket = (SSLSocket) forwarding.tls().getSocketFactory().createSocket();
+        var connection = new DefaultBHttpClientConnection(PeerGitStream.MAX_FRAME)) {
+      connect(socket, connection, peer);
+      var request =
+          post(
+              peer,
+              WriteForwarding.SSH_REVIEW_PATH,
+              WriteForwarding.SSH_REVIEW_TYPE,
+              account,
+              from);
+      request.setHeader("Content-Length", Integer.toString(body.length));
+      request.setHeader("Expect", "100-continue");
+      request.setEntity(new ByteArrayEntity(body));
+      connection.sendRequestHeader(request);
+      connection.flush();
+      HttpResponse answer = connection.receiveResponseHeader();
+      int status = answer.getStatusLine().getStatusCode();
+      if (status == 100) {
+        sent = true;
+        connection.sendRequestEntity(request);
+        connection.flush();
+        socket.setSoTimeout(REPLY_TIMEOUT_MILLIS);
+        answer = connection.receiveResponseHeader();
+        status = answer.getStatusLine().getStatusCode();
+      }
+      // Any non-200 status means the peer wrote nothing.
+      if (status == 503) {
+        forwarding.count(REVIEW, "fallback");
+        return Optional.empty();
+      }
+      if (refused(answer, peer, REVIEW, "review")) {
+        return Optional.empty();
+      }
+      if (status != 200 || !hasType(answer, WriteForwarding.SSH_REVIEW_RESULT_TYPE)) {
+        forwarding.count(REVIEW, "failed");
+        throw new UnloggedFailure(1, "fatal: peer refused review (HTTP " + status + ")");
+      }
+      connection.receiveResponseEntity(answer);
+      var reply = new DataInputStream(answer.getEntity().getContent());
+      byte[] buffer = new byte[PeerGitStream.MAX_FRAME];
+      int frame;
+      while ((frame = reply.readInt()) != 0) {
+        if (frame > 0 || frame < -buffer.length) {
+          throw new IOException("Invalid peer review frame");
+        }
+        reply.readFully(buffer, 0, -frame);
+        failures.write(buffer, 0, -frame);
+      }
+      boolean ok = reply.readUnsignedByte() == 0;
+      forwarding.count(REVIEW, "forwarded");
+      return Optional.of(ok);
+    } catch (IOException | HttpException failure) {
+      forwarding.failed(peer);
+      if (!sent) {
+        forwarding.count(REVIEW, "fallback");
+        return Optional.empty();
+      }
+      forwarding.count(REVIEW, "failed");
+      throw new UnloggedFailure(1, AMBIGUOUS_REVIEW, failure);
+    }
+  }
+
+  private static void connect(SSLSocket socket, DefaultBHttpClientConnection connection, Peer peer)
+      throws IOException {
+    socket.connect(new InetSocketAddress(peer.host(), peer.httpPort()), 2000);
+    socket.setSoTimeout(5000);
+    socket.setEnabledProtocols(new String[] {"TLSv1.3"});
+    socket.startHandshake();
+    connection.bind(socket);
+  }
+
+  private BasicHttpEntityEnclosingRequest post(
+      Peer peer, String path, String type, Account.Id account, InetSocketAddress from) {
+    var request = new BasicHttpEntityEnclosingRequest("POST", forwarding.contextPath() + path);
+    request.setHeader("Host", peer.httpAuthority());
+    request.setHeader("Connection", "close");
+    request.setHeader("Content-Type", type);
+    request.setHeader(WriteForwarding.FORWARDED_HEADER, peer.name());
+    request.setHeader(WriteForwarding.ACCOUNT_HEADER, Integer.toString(account.get()));
+    request.setHeader(WriteForwarding.ADDRESS_HEADER, from.getAddress().getHostAddress());
+    return request;
+  }
+
+  /**
+   * Whether the peer refused and this node must execute the {@code operation}.
+   *
+   * @throws UnloggedFailure after a denial or an unknown refusal, which stands
+   */
+  private boolean refused(HttpResponse answer, Peer peer, String transport, String operation)
+      throws UnloggedFailure {
+    Header refused = answer.getFirstHeader(WriteForwarding.REFUSED_HEADER);
+    if (refused == null) {
+      return false;
+    }
+    String reason = refused.getValue();
+    if (!WriteForwarding.executedAtEntry(reason)) {
+      boolean denial = WriteForwarding.denial(reason);
+      forwarding.count(transport, denial ? "denied" : "failed");
+      throw new UnloggedFailure(
+          1,
+          "fatal: server "
+              + peer.name()
+              + (denial
+                  ? " does not accept this " + operation + " for your account"
+                  : " refused this " + operation));
+    }
+    if ("unavailable".equals(reason)) {
+      forwarding.failed(peer);
+    }
+    forwarding.count(transport, "refused");
+    return true;
+  }
+
+  private static boolean hasType(HttpResponse answer, String type) {
+    Header header = answer.getFirstHeader("Content-Type");
+    return header != null && type.equals(header.getValue());
   }
 
   private boolean relay(
@@ -116,20 +302,15 @@ public final class PeerRelay {
     Thread pump = null;
     try (SSLSocket socket = (SSLSocket) forwarding.tls().getSocketFactory().createSocket();
         var connection = new DefaultBHttpClientConnection(PeerGitStream.MAX_FRAME)) {
-      socket.connect(new InetSocketAddress(peer.host(), peer.httpPort()), 2000);
-      socket.setSoTimeout(5000);
-      socket.setEnabledProtocols(new String[] {"TLSv1.3"});
-      socket.startHandshake();
-      connection.bind(socket);
-      String path = forwarding.contextPath() + "/a/" + Url.encode(project) + "/git-receive-pack";
-      var request = new BasicHttpEntityEnclosingRequest("POST", path);
-      request.setHeader("Host", peer.httpAuthority());
-      request.setHeader("Connection", "close");
+      connect(socket, connection, peer);
+      var request =
+          post(
+              peer,
+              "/a/" + Url.encode(project) + "/git-receive-pack",
+              "application/x-git-receive-pack-request",
+              account,
+              from);
       request.setHeader("Transfer-Encoding", "chunked");
-      request.setHeader("Content-Type", "application/x-git-receive-pack-request");
-      request.setHeader(WriteForwarding.FORWARDED_HEADER, peer.name());
-      request.setHeader(WriteForwarding.ACCOUNT_HEADER, Integer.toString(account.get()));
-      request.setHeader(WriteForwarding.ADDRESS_HEADER, from.getAddress().getHostAddress());
       request.setHeader(WriteForwarding.NATIVE_HEADER, "1");
       request.setEntity(
           new InputStreamEntity(in, -1) {
@@ -153,30 +334,12 @@ public final class PeerRelay {
         forwarding.count("ssh", "fallback");
         return false;
       }
-      Header refused = answer.getFirstHeader(WriteForwarding.REFUSED_HEADER);
-      if (refused != null) {
-        String reason = refused.getValue();
-        if (!WriteForwarding.executedAtEntry(reason)) {
-          // Do not execute at entry after a denial or an unknown refusal.
-          boolean denial = WriteForwarding.denial(reason);
-          forwarding.count("ssh", denial ? "denied" : "failed");
-          throw new UnloggedFailure(
-              1,
-              denial
-                  ? "fatal: server " + peer.name() + " does not accept this push for your account"
-                  : "fatal: server " + peer.name() + " refused this push");
-        }
-        if ("unavailable".equals(reason)) {
-          forwarding.failed(peer);
-        }
-        // The peer executed nothing, and no client input was read.
-        forwarding.count("ssh", "refused");
+      // The peer has not read any client input.
+      if (refused(answer, peer, "ssh", "push")) {
         return false;
       }
       if (answer.getStatusLine().getStatusCode() != 200
-          || answer.getFirstHeader("Content-Type") == null
-          || !WriteForwarding.NATIVE_TYPE.equals(
-              answer.getFirstHeader("Content-Type").getValue())) {
+          || !hasType(answer, WriteForwarding.NATIVE_TYPE)) {
         forwarding.count("ssh", "forwarded");
         throw new UnloggedFailure(
             1,
@@ -185,7 +348,7 @@ public final class PeerRelay {
                 + ")");
       }
       connection.receiveResponseEntity(answer);
-      socket.setSoTimeout(15 * 60 * 1000);
+      socket.setSoTimeout(REPLY_TIMEOUT_MILLIS);
       var reply = new DataInputStream(answer.getEntity().getContent());
       byte[] buffer = new byte[PeerGitStream.MAX_FRAME];
       while (true) {

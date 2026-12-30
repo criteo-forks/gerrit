@@ -16,11 +16,14 @@ package com.google.gerrit.acceptance.forwarding;
 import static com.google.common.truth.Truth.assertThat;
 import static com.google.common.truth.TruthJUnit.assume;
 import static com.google.gerrit.acceptance.WaitUtil.waitUntil;
+import static com.google.gerrit.acceptance.testsuite.project.TestProjectUpdate.allowLabel;
 import static com.google.gerrit.acceptance.testsuite.project.TestProjectUpdate.block;
 import static com.google.gerrit.server.group.SystemGroupBackend.REGISTERED_USERS;
 import static com.google.gerrit.testing.GerritJUnit.assertThrows;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
+import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.gerrit.acceptance.AbstractDaemonTest;
 import com.google.gerrit.acceptance.GitUtil;
 import com.google.gerrit.acceptance.PushOneCommit;
@@ -30,11 +33,17 @@ import com.google.gerrit.acceptance.TestMetricMaker;
 import com.google.gerrit.acceptance.UseSsh;
 import com.google.gerrit.acceptance.testsuite.project.ProjectOperations;
 import com.google.gerrit.common.Nullable;
+import com.google.gerrit.entities.BranchNameKey;
 import com.google.gerrit.entities.Permission;
 import com.google.gerrit.entities.Project;
 import com.google.gerrit.extensions.api.changes.ReviewInput;
+import com.google.gerrit.extensions.api.projects.ConfigInput;
 import com.google.gerrit.extensions.client.ChangeStatus;
+import com.google.gerrit.extensions.client.ProjectState;
+import com.google.gerrit.extensions.common.AccountInfo;
 import com.google.gerrit.extensions.common.ChangeInfo;
+import com.google.gerrit.extensions.common.LabelDefinitionInput;
+import com.google.gerrit.extensions.common.LabelInfo;
 import com.google.gerrit.extensions.restapi.Url;
 import com.google.gerrit.server.WriteForwarding;
 import com.google.gerrit.server.util.SocketUtil;
@@ -503,6 +512,137 @@ public class WriteForwardingIT extends AbstractDaemonTest {
   }
 
   @Test
+  public void sshReviewIsHandedToThePeerAndRunsAsTheCaller() throws Exception {
+    ChangeInfo change = createPeerChange();
+    join();
+
+    // --branch has no effect after the patch set.
+    userSshSession.exec(
+        "gerrit review --code-review 1 -m voted " + change._number + ",1 --branch master");
+    userSshSession.assertSuccess();
+    assertThat(vote(change, "Code-Review")._accountId).isEqualTo(user.id().get());
+    Exit json =
+        runAsUser(
+            "gerrit review --json " + change._number + ",1", "{\"message\": \"from json\"}", true);
+    assertThat(json.status()).isEqualTo(0);
+
+    assertThat(messagesWith(change, "voted")).isEqualTo(1);
+    assertThat(messagesWith(change, "from json")).isEqualTo(1);
+    assertThat(peer.requests()).hasSize(2);
+    assertThat(peer.requests().get(0).target()).isEqualTo(WriteForwarding.SSH_REVIEW_PATH);
+    assertThat(metrics.getCount(COUNTER, "ssh_review", "forwarded")).isEqualTo(2);
+  }
+
+  @Test
+  public void sshReviewOfTwoChangesGivesEachAllOptions() throws Exception {
+    createBranch(BranchNameKey.create(peerProject, "dev"));
+    LabelDefinitionInput extra = new LabelDefinitionInput();
+    extra.values = ImmutableMap.of("0", "None", "+1", "Good");
+    extra.branches = ImmutableList.of("refs/heads/dev");
+    gApi.projects().name(peerProject.get()).label("Extra").create(extra);
+    projectOperations
+        .project(peerProject)
+        .forUpdate()
+        .add(allowLabel("Extra").ref("refs/heads/*").group(REGISTERED_USERS).range(0, 1))
+        .update();
+    ChangeInfo withoutLabel = createPeerChange();
+    ChangeInfo withLabel = createPeerChange("dev");
+    join();
+
+    userSshSession.exec(
+        "gerrit review --label Extra=+1 "
+            + withoutLabel._number
+            + ",1 "
+            + withLabel._number
+            + ",1");
+
+    userSshSession.assertSuccess();
+    assertThat(vote(withLabel, "Extra")._accountId).isEqualTo(user.id().get());
+
+    Exit json =
+        runAsUser(
+            "gerrit review --json " + withLabel._number + ",1",
+            "{\"labels\": {\"Code-Review\": -1, \"Extra\": null}}",
+            true);
+    assertThat(json.status()).isEqualTo(0);
+    assertThat(vote(withLabel, "Extra")).isNull();
+    assertThat(metrics.getCount(COUNTER, "ssh_review", "forwarded")).isEqualTo(2);
+  }
+
+  @Test
+  public void sshReviewDoesNotNameAHiddenProject() throws Exception {
+    ChangeInfo change = createPeerChange();
+    ConfigInput hidden = new ConfigInput();
+    hidden.state = ProjectState.HIDDEN;
+    gApi.projects().name(peerProject.get()).config(hidden);
+    join();
+
+    userSshSession.exec("gerrit review -m hello " + change._number + ",1");
+
+    userSshSession.assertFailure("error: no such change " + change._number);
+    assertThat(userSshSession.getError()).doesNotContain(peerProject.get());
+  }
+
+  @Test
+  public void sshReviewPastItsDeadlineFails() throws Exception {
+    ChangeInfo change = createPeerChange();
+    join();
+
+    userSshSession.exec("gerrit review --deadline 1ms -m late " + change._number + ",1");
+
+    userSshSession.assertFailure("CLIENT_PROVIDED_DEADLINE_EXCEEDED");
+    assertThat(messagesWith(change, "late")).isEqualTo(0);
+  }
+
+  @Test
+  public void sshReviewFailuresOnThePeerReachTheCaller() throws Exception {
+    ChangeInfo change = createPeerChange();
+    join();
+
+    userSshSession.exec("gerrit review --code-review 2 " + change._number + ",1");
+
+    userSshSession.assertFailure("one or more reviews failed; review output above");
+    assertThat(userSshSession.getError()).contains("Applying label \"Code-Review\": 2");
+    assertThat(metrics.getCount(COUNTER, "ssh_review", "forwarded")).isEqualTo(1);
+  }
+
+  @Test
+  public void sshReviewRunsHereWhenThePeerRefusesOrCannotFindThePatchSet() throws Exception {
+    ChangeInfo change = createPeerChange();
+    join();
+    userSshSession.exec("gerrit review -m unknown 999999,1");
+    userSshSession.assertFailure("fatal: \"999999\" no such change");
+    assertThat(metrics.getCount(COUNTER, "ssh_review", "refused")).isEqualTo(1);
+
+    peer.refuse("ineligible");
+    userSshSession.exec("gerrit review -m here " + change._number + ",1");
+    userSshSession.assertSuccess();
+    peer.refuse("account");
+    userSshSession.exec("gerrit review -m denied " + change._number + ",1");
+    userSshSession.assertFailure("does not accept this review for your account");
+
+    assertThat(messagesWith(change, "here")).isEqualTo(1);
+    assertThat(messagesWith(change, "denied")).isEqualTo(0);
+    assertThat(metrics.getCount(COUNTER, "ssh_review", "refused")).isEqualTo(2);
+    assertThat(metrics.getCount(COUNTER, "ssh_review", "denied")).isEqualTo(1);
+  }
+
+  @Test
+  public void anSshReviewWithALostReplyIsNotRepeated() throws Exception {
+    ChangeInfo change = createPeerChange();
+    peer.dropReply();
+    join();
+
+    userSshSession.exec("gerrit review -m lost " + change._number + ",1");
+
+    userSshSession.assertFailure("may or may not have been applied");
+    assertThat(peer.discardedStatus()).isEqualTo(200);
+    assertThat(messagesWith(change, "lost")).isEqualTo(1);
+    assertThat(peer.requests()).hasSize(1);
+    assertThat(metrics.getCount(COUNTER, "ssh_review", "failed")).isEqualTo(1);
+  }
+
+  @Test
   public void httpPushWithoutAPeerRunsHere() throws Exception {
     TestRepository<InMemoryRepository> repo =
         GitUtil.cloneProject(ownProject, user.getHttpUrl(server) + "/" + ownProject.get());
@@ -510,6 +650,29 @@ public class WriteForwardingIT extends AbstractDaemonTest {
     pushFactory.create(user.newIdent(), repo).to("refs/for/master").assertOkStatus();
 
     assertThat(peer.requests()).isEmpty();
+  }
+
+  @Nullable
+  private AccountInfo vote(ChangeInfo change, String label) throws Exception {
+    LabelInfo votes = gApi.changes().id(change.id).get().labels.get(label);
+    return votes.approved != null ? votes.approved : votes.recommended;
+  }
+
+  private ChangeInfo createPeerChange() throws Exception {
+    return createPeerChange("master");
+  }
+
+  private ChangeInfo createPeerChange(String branch) throws Exception {
+    PushOneCommit.Result pushed =
+        pushFactory.create(admin.newIdent(), cloneProject(peerProject)).to("refs/for/" + branch);
+    pushed.assertOkStatus();
+    return gApi.changes().id(pushed.getChangeId()).get();
+  }
+
+  private long messagesWith(ChangeInfo change, String text) throws Exception {
+    return gApi.changes().id(change.id).messages().stream()
+        .filter(m -> m.message.contains(text))
+        .count();
   }
 
   private void join() {
@@ -539,6 +702,11 @@ public class WriteForwardingIT extends AbstractDaemonTest {
 
   /** Runs {@code git-receive-pack} as the user, sends {@code input} if any, and waits. */
   private Exit receivePackAsUser(Project.NameKey project, @Nullable String input) throws Exception {
+    return runAsUser("git-receive-pack " + project.get(), input, false);
+  }
+
+  private Exit runAsUser(String command, @Nullable String input, boolean endInput)
+      throws Exception {
     Duration patience = Duration.ofSeconds(30);
     try (SshClient client = SshClient.setUpDefaultClient()) {
       client.setHostConfigEntryResolver(HostConfigEntryResolver.EMPTY);
@@ -548,7 +716,7 @@ public class WriteForwardingIT extends AbstractDaemonTest {
           client.connect(user.username(), "127.0.0.1", sshPort()).verify(patience).getSession()) {
         session.addPublicKeyIdentity(sshKeys.getKeyPair(user));
         session.auth().verify(patience);
-        try (ChannelExec channel = session.createExecChannel("git-receive-pack " + project.get())) {
+        try (ChannelExec channel = session.createExecChannel(command)) {
           ByteArrayOutputStream stderr = new ByteArrayOutputStream();
           channel.setOut(new ByteArrayOutputStream());
           channel.setErr(stderr);
@@ -556,6 +724,9 @@ public class WriteForwardingIT extends AbstractDaemonTest {
           if (input != null) {
             channel.getInvertedIn().write(input.getBytes(UTF_8));
             channel.getInvertedIn().flush();
+          }
+          if (endInput) {
+            channel.getInvertedIn().close();
           }
           channel.waitFor(EnumSet.of(ClientChannelEvent.CLOSED), patience);
           return new Exit(channel.getExitStatus(), stderr.toString(UTF_8));

@@ -110,6 +110,14 @@ public class WriteForwarding implements LifecycleListener {
 
   public static final String SSH_QUERY_TYPE = "application/vnd.gerrit.ssh-query+json";
   public static final String SSH_RESULT_TYPE = "application/vnd.gerrit.ssh-query-result";
+
+  /** Private endpoint for a parsed SSH review. */
+  public static final String SSH_REVIEW_PATH = "/peer-review";
+
+  public static final String SSH_REVIEW_TYPE = "application/vnd.gerrit.ssh-review+json";
+  public static final String SSH_REVIEW_RESULT_TYPE = "application/vnd.gerrit.ssh-review-result";
+  public static final int MAX_SSH_REVIEW_BYTES = 16 * 1024 * 1024;
+
   public static final int QUERY_TIMEOUT_MILLIS = 5000;
   public static final int MAX_SSH_QUERY_BYTES = 64 * 1024;
 
@@ -134,7 +142,7 @@ public class WriteForwarding implements LifecycleListener {
    * request or itself. Any other refusal is about the caller, or unknown, and stands.
    */
   private static final ImmutableSet<String> EXECUTED_AT_ENTRY =
-      ImmutableSet.of("destination", "ineligible", "unavailable");
+      ImmutableSet.of("destination", "ineligible", "patch_set", "unavailable");
 
   /** The refusals that deny the caller. */
   private static final ImmutableSet<String> DENIALS =
@@ -259,7 +267,7 @@ public class WriteForwarding implements LifecycleListener {
         metrics.newCounter(
             "write_forwarding/requests",
             new Description("Writes and change searches that this node routed").setRate(),
-            field("transport", "ssh, http, ssh_query or http_query"),
+            field("transport", "ssh, ssh_review, http, ssh_query or http_query"),
             field(
                 "outcome",
                 "forwarded: the peer answered; local: this node is the preferred executor;"
@@ -276,7 +284,7 @@ public class WriteForwarding implements LifecycleListener {
             new Description(
                     "Writes executed where they arrived because they may not be handed over")
                 .setRate(),
-            field("transport", "ssh, http, ssh_query or http_query"),
+            field("transport", "ssh, ssh_review, http, ssh_query or http_query"),
             field("reason", "why the write may not be handed over"));
     metrics.newCallbackMetric(
         "write_forwarding/peers",
@@ -521,7 +529,7 @@ public class WriteForwarding implements LifecycleListener {
     }
   }
 
-  /** Counts one write by its transport, {@code ssh} or {@code http}, and how handing it went. */
+  /** Counts one write or search by its transport and how handing it went. */
   public void count(String transport, String outcome) {
     requests.increment(transport, outcome);
   }

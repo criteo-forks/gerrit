@@ -363,7 +363,9 @@ public class WriteForwardingFilterTest {
         new PeerWriteFilter(forwarding, mock(AccountCache.class), () -> session, threads);
     Request forged = new Request("POST", "/a/" + PROJECT + "/git-receive-pack", "body");
     forged.addHeader(WriteForwarding.FORWARDED_HEADER, SELF);
-    for (Request req : List.of(forged, new Request("GET", "/peerz", ""))) {
+    Request query = new Request("POST", WriteForwarding.SSH_QUERY_PATH, "{}");
+    Request review = new Request("POST", WriteForwarding.SSH_REVIEW_PATH, "{}");
+    for (Request req : List.of(forged, new Request("GET", "/peerz", ""), query, review)) {
       FakeHttpServletResponse rsp = new FakeHttpServletResponse();
       inbound.doFilter(req, rsp, chain);
       assertThat(rsp.getStatus()).isEqualTo(404);
