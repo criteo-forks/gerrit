@@ -28,6 +28,7 @@ import com.google.gerrit.acceptance.SshSession;
 import com.google.gerrit.acceptance.TestAccount;
 import com.google.gerrit.acceptance.TestMetricMaker;
 import com.google.gerrit.acceptance.UseSsh;
+import com.google.gerrit.acceptance.config.GerritConfig;
 import com.google.gerrit.acceptance.testsuite.project.ProjectOperations;
 import com.google.gerrit.common.Nullable;
 import com.google.gerrit.entities.Permission;
@@ -229,6 +230,18 @@ public class WriteForwardingIT extends AbstractDaemonTest {
     assertThat(peer.requests()).hasSize(2);
     assertThat(metrics.getCount(COUNTER, "ssh", "failed")).isEqualTo(2);
     assertThat(metrics.getCount(COUNTER, "ssh", "fallback")).isEqualTo(0);
+  }
+
+  @Test
+  @GerritConfig(name = "walgerrit.forwardingIdleTimeout", value = "2 sec")
+  public void aPushSilentForTheIdleTimeoutFailsWithoutWriting() throws Exception {
+    join();
+
+    Exit silent = receivePackAsUser(peerProject, null);
+
+    assertThat(silent.status()).isEqualTo(1);
+    assertThat(silent.stderr()).contains("Nothing was written");
+    assertThat(metrics.getCount(COUNTER, "ssh", "failed")).isEqualTo(1);
   }
 
   @Test

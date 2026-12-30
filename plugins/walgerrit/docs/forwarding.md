@@ -154,6 +154,7 @@ Otherwise, run it on one node or expect writes from every node.
 | `walgerrit.forwardingSecret` | unset | Base64 encoding of 32 cryptographically random bytes in `secure.config`. An absent or malformed key leaves writes local. |
 | `walgerrit.forwardingPort` | `9443` | Private TCP port. Configure the same port and HTTP context path on all nodes. |
 | `walgerrit.forwardingJoinProbes` | `1` | Consecutive hellos, one second apart, a peer must answer before this node hands it writes; see [Peer membership](#peer-membership). 1 to 3600. |
+| `walgerrit.forwardingIdleTimeout` | `15 min` | How long the private listener keeps a connection on which no byte moves. An SSH push is silent while the client runs its pre-push hook, so keep this above the slowest hook. `transfer.timeout` also limits that wait. |
 | `walgerrit.drainOnStop` | `0` | How long a stopping daemon hands its writes to peers before its HTTP listener closes. Zero stops at once. |
 | `walgerrit.storeProbeInterval` | `2 sec` | Delay between store health reads. |
 | `walgerrit.storeProbeTimeout` | `10 sec` | Time without a successful store read after which the node stops being a candidate, and how long failed publication writes keep it out. Zero disables both checks. |
@@ -180,9 +181,9 @@ Outgoing HTTP handoffs use at most one third of `httpd.maxThreads`. Outgoing SSH
 at most half of the corresponding command executor. An entry at its outbound limit runs the
 write locally. The destination admits at most one third of `httpd.maxThreads` peer writes
 across all senders and both protocols. Admission precedes the account lookup and body read.
-Excess requests receive `503` and `Retry-After`. The private listener has a 30-second idle
-timeout. These limits cover relay work. Ordinary public requests, handshakes and the storage
-and authentication systems still need capacity.
+Excess requests receive `503` and `Retry-After`. The private listener closes a connection that
+is silent for `walgerrit.forwardingIdleTimeout`. These limits cover relay work. Ordinary public
+requests, handshakes and the storage and authentication systems still need capacity.
 
 | Failure | Client outcome |
 | --- | --- |

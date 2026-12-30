@@ -172,6 +172,7 @@ receive-pack, smart HTTP pushes and eligible REST writes use the same private HT
 | `forwardingSecret` | unset | Dedicated cluster key in `secure.config`, Base64 encoding of 32 random bytes. |
 | `forwardingPort` | `9443` | Pod-to-pod HTTPS listener. |
 | `forwardingJoinProbes` | `1` | Consecutive hellos a peer must answer before it is handed writes. |
+| `forwardingIdleTimeout` | `15 min` | How long the pod-to-pod listener keeps a silent connection, such as a push waiting for a pre-push hook. |
 | `drainOnStop` | `0` | How long a stopping pod hands its writes to peers before it stops serving. |
 | `storeProbeInterval` | `2 sec` | Delay between store health reads. |
 | `storeProbeTimeout` | `10 sec` | Time without a successful read before a pod loses candidacy, and time write failures keep it out. Zero disables both checks. |
