@@ -163,6 +163,12 @@ public class WriteForwarding implements LifecycleListener {
 
   public static final String PROTOCOL = "2";
 
+  /**
+   * A native push is silent while the client runs its pre-push hook, after the ref advertisement.
+   * This matches how long the relays wait for the peer.
+   */
+  private static final long DEFAULT_IDLE_TIMEOUT_MILLIS = TimeUnit.MINUTES.toMillis(15);
+
   private static final int PROBE_INTERVAL_MILLIS = 1000;
   private static final int PROBE_TIMEOUT_MILLIS = 1000;
   private static final int MAX_HELLO_BYTES = 512;
@@ -207,6 +213,7 @@ public class WriteForwarding implements LifecycleListener {
   private final Supplier<Optional<String>> health;
   private final int joinProbes;
   private final long drainMillis;
+  private final long idleTimeoutMillis;
   private final String contextPath;
   private final int port;
   @Nullable private final SSLContext tls;
@@ -258,6 +265,13 @@ public class WriteForwarding implements LifecycleListener {
     WriteEligibility.validatePlacement(config.getString("walgerrit", null, "placement"));
     joinProbes = config.getIntInRange("walgerrit", null, "forwardingJoinProbes", 1, 3600, 1);
     drainMillis = config.getTimeUnit("walgerrit", null, "drainOnStop", 0, TimeUnit.MILLISECONDS);
+    idleTimeoutMillis =
+        config.getTimeUnit(
+            "walgerrit",
+            null,
+            "forwardingIdleTimeout",
+            DEFAULT_IDLE_TIMEOUT_MILLIS,
+            TimeUnit.MILLISECONDS);
     port = config.getIntInRange("walgerrit", null, "forwardingPort", 1, 65535, 9443);
     String[] urls = config.getStringList("httpd", null, "listenUrl");
     String path = urls.length == 0 ? "" : URI.create(urls[0]).getRawPath();
@@ -449,6 +463,11 @@ public class WriteForwarding implements LifecycleListener {
 
   public int port() {
     return port;
+  }
+
+  /** How long the private listener keeps a connection on which no byte moves. */
+  public long idleTimeoutMillis() {
+    return idleTimeoutMillis;
   }
 
   public String contextPath() {

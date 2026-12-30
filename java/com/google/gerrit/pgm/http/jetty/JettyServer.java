@@ -294,7 +294,7 @@ public class JettyServer {
               new HttpConnectionFactory(config));
       connector.setHost(((ServerConnector) httpd.getConnectors()[0]).getHost());
       connector.setPort(forwarding.port());
-      connector.setIdleTimeout(30000);
+      connector.setIdleTimeout(forwarding.idleTimeoutMillis());
       httpd.addConnector(connector);
     }
     connStats = new ConnectionStatistics();
