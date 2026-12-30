@@ -81,10 +81,10 @@ the marker alone can survive a hard kill. Adjust the URL for the actual listener
 
 ## Pin the tested payload
 
-Branch builds upload temporary GitHub Actions artifacts with 30-day retention. Tags matching
-`walgerrit-3.14.2-*` also publish the tested payload as a GitHub prerelease. Pin the selected WAR
-and JAR URLs and verify both checksums in the image build. A release label alone is not a
-content-integrity check.
+Branch builds upload temporary GitHub Actions artifacts with 30-day retention. Tags of the form
+`walgerrit-MAJOR.MINOR.PATCH` also publish the tested payload as a GitHub release. WalGerrit
+versions are independent of `GERRIT_VERSION`. Pin the selected WAR and JAR URLs and verify both
+checksums in the image build. A release label alone is not a content-integrity check.
 
 Use a fresh destination store or prefix for migration, and a separate local cursor directory on
 each node. Follow the source revision's WalGerrit import guide before serving existing data;

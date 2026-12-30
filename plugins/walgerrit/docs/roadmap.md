@@ -18,7 +18,7 @@ still requires tests against the target storage service and configuration.
 | Peer wake-ups | One UDP hint per publication to every peer; receivers revalidate and replay ahead of the sweep; optional HMAC. | [Gossip](gossip.md) |
 | Write placement | SSH and HTTP pushes and eligible REST writes go to one preferred node. Writes run locally if the peer is unreachable. | [Write forwarding](forwarding.md) |
 | Sessions | Optional signed cookies and a shared signing key. | [Web sessions](web-sessions.md) |
-| Packaging | Matched WAR/JAR bundles, checksums, smoke testing and tagged prereleases. | [Deployment bundle](artifact-bundle.md) |
+| Packaging | Matched WAR/JAR bundles, checksums, smoke testing and tagged releases. | [Deployment bundle](artifact-bundle.md) |
 
 The [JGit audit](jgit-cas-deep-dive.md#verification) maps the correctness properties to test
 sources and runnable checks. Use results from the exact revision and environment being deployed.

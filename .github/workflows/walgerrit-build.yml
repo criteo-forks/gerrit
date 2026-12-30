@@ -6,7 +6,7 @@ on:
     branches:
       - walgerrit-3.14
     tags:
-      - walgerrit-3.14.2-*
+      - 'walgerrit-[0-9]+.[0-9]+.[0-9]+'
   pull_request:
     branches:
       - walgerrit-3.14
@@ -106,7 +106,7 @@ jobs:
           retention-days: 30
 
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/walgerrit-3.14.2-')
+    if: startsWith(github.ref, 'refs/tags/walgerrit-')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -126,7 +126,7 @@ jobs:
           cd dist
           sha256sum --check SHA256SUMS
 
-      - name: Publish immutable GitHub prerelease
+      - name: Publish immutable GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
@@ -141,6 +141,5 @@ jobs:
             dist/INSTALL.md \
             dist/walgerrit-bundle.tar.gz \
             --verify-tag \
-            --prerelease \
-            --title "WalGerrit 3.14.2 ${RELEASE_TAG}" \
+            --title "WalGerrit ${RELEASE_TAG#walgerrit-} (Gerrit $(cat dist/GERRIT_VERSION))" \
             --notes "Tested WalGerrit payload built from ${GITHUB_SHA}. The WAR and WalGerrit library must be consumed together; verify them with SHA256SUMS."
