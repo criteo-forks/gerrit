@@ -39,7 +39,7 @@ import org.eclipse.jgit.lib.Config;
  * writes. Tests annotated {@code @UseLocalDisk} keep
  * running on the filesystem backend they ask for.
  */
-final class WalGerritTestSupport {
+public final class WalGerritTestSupport {
   private static final String JAR_ENV = "GERRIT_WALGERRIT_JAR";
   private static final String STORAGE_ENV = "GERRIT_WALGERRIT_STORAGE";
   /** Set to {@code aggressive} to compact after every couple of writes, racing the tests. */
@@ -54,7 +54,7 @@ final class WalGerritTestSupport {
 
   private WalGerritTestSupport() {}
 
-  static boolean enabled() {
+  public static boolean enabled() {
     return !Strings.isNullOrEmpty(System.getenv(JAR_ENV));
   }
 

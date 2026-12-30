@@ -15,14 +15,22 @@
 package com.google.gerrit.acceptance;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.TruthJUnit.assume;
 import static com.google.gerrit.testing.GerritJUnit.assertThrows;
 
+import com.google.gerrit.testing.GitRepositoryReferenceCountingManager;
 import com.google.gerrit.testing.NoGitRepositoryCheckIfClosed;
 import java.io.IOException;
 import org.eclipse.jgit.lib.Repository;
+import org.junit.Before;
 import org.junit.Test;
 
 public class GitRepositoryReferenceCountingManagerIT extends AbstractDaemonTest {
+
+  @Before
+  public void assumeOpenRepositoriesAreCounted() {
+    assume().that(repoManager).isInstanceOf(GitRepositoryReferenceCountingManager.class);
+  }
 
   private class CallerLeavingRepositoryOpen {
 

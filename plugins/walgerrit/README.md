@@ -248,11 +248,8 @@ BAZEL_TEST_FLAGS='--test_env=GERRIT_WALGERRIT_COMPACTION=aggressive' \
   plugins/walgerrit/scripts/acceptance-tests.sh
 ```
 
-`@UseLocalDisk` tests retain their requested filesystem backend. Tests that assert on
-`InMemoryRepositoryManager` instrumentation need separate interpretation: these include
-`GitRepositoryReferenceCountingManagerIT` and the ref-context tests in
-`DirectPushRefUpdateContextIT`, `HttpSubmitOnPushIT` and `SshSubmitOnPushIT`. Consult the actual test
-results for the revision being deployed.
+`@UseLocalDisk` tests retain their requested filesystem backend. Tests relying on in-memory
+instrumentation or storage hooks are skipped; a plain `bazelisk test` runs them.
 
 ## Read further
 

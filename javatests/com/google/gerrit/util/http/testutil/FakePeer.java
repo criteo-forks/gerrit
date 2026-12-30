@@ -80,6 +80,7 @@ public final class FakePeer implements AutoCloseable {
   private volatile String helloBody;
   private volatile int helloStatus = 200;
   private volatile boolean helloProtocol = true;
+  private volatile boolean leavesOnRefusal;
   private volatile String targetName;
   private volatile int discardedStatus;
   private volatile Mode mode = Mode.ANSWER;
@@ -138,6 +139,12 @@ public final class FakePeer implements AutoCloseable {
     answerBody = new byte[0];
     mode = Mode.REFUSE;
     return this;
+  }
+
+  /** Refuses every request, and every hello from the first refusal on. */
+  public FakePeer refuseAndLeave(String reason) {
+    leavesOnRefusal = true;
+    return refuse(reason);
   }
 
   /** Refuses after input starts, simulating a late {@code Expect: 100-continue} response. */
@@ -272,6 +279,9 @@ public final class FakePeer implements AutoCloseable {
       }
       if (now == Mode.REFUSE) {
         record(method, target, headers, null);
+        if (leavesOnRefusal) {
+          hello(503, "");
+        }
         respond(out, status, answerHeaders, answerBody);
         return;
       }

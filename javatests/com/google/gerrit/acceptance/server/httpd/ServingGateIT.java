@@ -15,6 +15,7 @@
 package com.google.gerrit.acceptance.server.httpd;
 
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.TruthJUnit.assume;
 import static com.google.gerrit.testing.GerritJUnit.assertThrows;
 
 import com.google.common.cache.Cache;
@@ -22,6 +23,7 @@ import com.google.gerrit.acceptance.AbstractDaemonTest;
 import com.google.gerrit.acceptance.PushOneCommit;
 import com.google.gerrit.acceptance.RestResponse;
 import com.google.gerrit.acceptance.UseSsh;
+import com.google.gerrit.acceptance.WalGerritTestSupport;
 import com.google.gerrit.acceptance.config.GerritConfig;
 import com.google.gerrit.acceptance.testsuite.project.ProjectOperations;
 import com.google.gerrit.entities.BranchNameKey;
@@ -164,9 +166,11 @@ public class ServingGateIT extends AbstractDaemonTest {
         OptionalBinder.newOptionalBinder(binder(), ChangeIndexFreshness.CANDIDATES_KEY)
             .setBinding()
             .toInstance(() -> candidateGeneration.getAsLong());
-        bind(new TypeLiteral<BiFunction<String, String, Optional<String>>>() {})
-            .annotatedWith(Names.named("authoritativeRef"))
-            .to(StoredRef.class);
+        if (!WalGerritTestSupport.enabled()) {
+          bind(new TypeLiteral<BiFunction<String, String, Optional<String>>>() {})
+              .annotatedWith(Names.named("authoritativeRef"))
+              .to(StoredRef.class);
+        }
         OptionalBinder.newOptionalBinder(binder(), ServingGate.GATE_KEY)
             .setBinding()
             .toInstance(() -> closed);
@@ -359,6 +363,7 @@ public class ServingGateIT extends AbstractDaemonTest {
 
   @Test
   public void aNumberIsAnsweredFromTheProjectAndRevisionStorageHoldsNow() throws Exception {
+    assumeStorageAnswersCanBeReplaced();
     PushOneCommit.Result change = createChange();
     Change.Id id = change.getChange().getId();
     String meta;
@@ -402,6 +407,7 @@ public class ServingGateIT extends AbstractDaemonTest {
 
   @Test
   public void aDocumentStorageDoesNotConfirmIsNoAnswerOnAFreshIndex() throws Exception {
+    assumeStorageAnswersCanBeReplaced();
     PushOneCommit.Result change = createChange();
     Change.Id id = change.getChange().getId();
     assertThat(gApi.changes().query("change:" + id).get()).hasSize(1);
@@ -474,6 +480,11 @@ public class ServingGateIT extends AbstractDaemonTest {
     adminRestSession.get("/changes/" + Url.encode(other.get()) + "~" + id).assertOK();
     searchGeneration = () -> -1L;
     adminRestSession.get("/changes/" + id).assertStatus(503);
+  }
+
+  /** WalGerrit binds its own reader, so {@link #storedRef} is unused. */
+  private static void assumeStorageAnswersCanBeReplaced() {
+    assume().that(WalGerritTestSupport.enabled()).isFalse();
   }
 
   /** Gives another project a change with {@code id}'s number that came from another server. */

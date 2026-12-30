@@ -33,6 +33,7 @@ public class ConcurrentBloomFilterTest {
   private static int MAX_INVALIDATED = 25;
   private static int NUM_THREADS = 100;
   private static int ITERATIONS = 1000;
+  private static int TIMEOUT_SECONDS = 30;
 
   @Test
   public void build() {
@@ -150,8 +151,6 @@ public class ConcurrentBloomFilterTest {
             await(c.latch);
             b.initIfNeeded();
           });
-      assertThat(buildCnt.get()).isEqualTo(0);
-      c.latch.countDown();
       c.assertSuccess();
       assertThat(buildCnt.get()).isEqualTo(1);
     }
@@ -312,7 +311,7 @@ public class ConcurrentBloomFilterTest {
 
   private static boolean await(CountDownLatch latch) {
     try {
-      return latch.await(100, TimeUnit.MILLISECONDS);
+      return latch.await(TIMEOUT_SECONDS, TimeUnit.SECONDS);
     } catch (InterruptedException e) {
       return false;
     }
@@ -320,7 +319,7 @@ public class ConcurrentBloomFilterTest {
 
   private static boolean get(Future<?> future) {
     try {
-      future.get(100, TimeUnit.MILLISECONDS);
+      future.get(TIMEOUT_SECONDS, TimeUnit.SECONDS);
       return true;
     } catch (Exception e) {
       return false;

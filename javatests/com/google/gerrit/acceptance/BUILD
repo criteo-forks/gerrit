@@ -9,6 +9,7 @@ config_setting(
 
 junit_tests(
     name = "acceptance_framework_tests",
+    size = "large",
     srcs = glob(["**/*.java"], exclude = ["WalGerrit*IT.java"]),
     deps = [
         "//java/com/google/gerrit/acceptance:lib",

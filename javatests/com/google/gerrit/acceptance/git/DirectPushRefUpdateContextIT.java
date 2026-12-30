@@ -17,6 +17,7 @@ package com.google.gerrit.acceptance.git;
 import static com.google.common.collect.ImmutableListMultimap.toImmutableListMultimap;
 import static com.google.common.collect.ImmutableMap.toImmutableMap;
 import static com.google.common.truth.Truth.assertThat;
+import static com.google.common.truth.TruthJUnit.assume;
 import static com.google.gerrit.acceptance.testsuite.project.TestProjectUpdate.allow;
 import static java.util.function.Function.identity;
 
@@ -25,6 +26,7 @@ import com.google.common.collect.ImmutableListMultimap;
 import com.google.common.collect.ImmutableMap;
 import com.google.gerrit.acceptance.AbstractDaemonTest;
 import com.google.gerrit.acceptance.PushOneCommit;
+import com.google.gerrit.acceptance.WalGerritTestSupport;
 import com.google.gerrit.acceptance.testsuite.project.ProjectOperations;
 import com.google.gerrit.entities.Permission;
 import com.google.gerrit.entities.RefNames;
@@ -33,6 +35,7 @@ import com.google.gerrit.server.update.context.RefUpdateContext.RefUpdateType;
 import com.google.gerrit.testing.RefUpdateContextCollector;
 import com.google.inject.Inject;
 import java.util.Map.Entry;
+import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 
@@ -41,6 +44,11 @@ public class DirectPushRefUpdateContextIT extends AbstractDaemonTest {
 
   @Rule
   public RefUpdateContextCollector refUpdateContextCollector = new RefUpdateContextCollector();
+
+  @Before
+  public void assumeContextsAreCollected() {
+    assume().that(WalGerritTestSupport.enabled()).isFalse();
+  }
 
   @Test
   public void directPushWithoutJustification_emptyJustification() throws Exception {
